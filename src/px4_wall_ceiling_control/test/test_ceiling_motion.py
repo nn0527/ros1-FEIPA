@@ -390,6 +390,32 @@ class CeilingMotionLifecycleTests(unittest.TestCase):
                 getattr(status.attitude_setpoint, k) for k in 'xyzw'))[2], yaw)
         self.assertAlmostEqual(-status.thrust_body_z_normalized, .55)
 
+    def test_hold_wheel_turn_rotates_body_fixed_equilibrium_trim_with_heading(self):
+        c = CeilingMotionController(self.s if hasattr(self, 's') else CeilingMotionSettings())
+        roll0 = math.radians(4.5)
+        q0 = attitude_from_axis_yaw((0., -math.sin(roll0), math.cos(roll0)), 0.)
+        c.capture((0., 0.), 0., rotate_vector(q0, (0., 0., 1.)), .53)
+        q90 = c.follow_heading(math.radians(90.))
+        r, p, y = euler_from_quaternion(q90)
+        self.assertAlmostEqual(r, roll0, places=5)
+        self.assertAlmostEqual(p, 0., places=5)
+        self.assertAlmostEqual(y, math.radians(90.), places=5)
+
+    def test_early_detach_damps_velocity_within_contact_cone_before_clearance(self):
+        self.hold()
+        self.n.detach_requested = True
+        status = self.feed(distance=.048, vx=.35)
+        self.assertEqual(self.n.state, S.STATE_DETACH)
+        self.assertFalse(self.n.motion_contact_released)
+        q = tuple(getattr(status.attitude_setpoint, k) for k in 'xyzw')
+        axis = rotate_vector(q, (0., 0., 1.))
+        self.assertLess(axis[0], 0.)
+        self.assertLessEqual(math.degrees(math.acos(axis[2])), 5.+1e-5)
+        # Raw top range crosses 6 cm without waiting for LPF lag.
+        for _ in range(3):
+            status = self.feed(distance=.062, vx=.35)
+        self.assertTrue(self.n.motion_contact_released)
+
     def test_hold_wheel_turn_keeps_contact_loss_protection(self):
         self.hold()
         status = self.feed(distance=.3, yaw=.05, yaw_rate=math.radians(45.))

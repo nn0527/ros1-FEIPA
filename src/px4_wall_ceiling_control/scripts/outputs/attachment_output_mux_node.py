@@ -953,23 +953,37 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             )
         )
 
+    @staticmethod
+    def _ceiling_contact_envelope(candidate):
+        return bool(
+            candidate.control_phase in (
+                CeilingAttachmentStatus.STATE_ATTACH_CONTROL,
+                CeilingAttachmentStatus.STATE_SURFACE_HOLD,
+            )
+            or (candidate.control_phase == CeilingAttachmentStatus.STATE_ABORT
+                and candidate.ceiling_abort_land_requested)
+            or (candidate.control_phase == CeilingAttachmentStatus.STATE_DETACH
+                and getattr(candidate, "ceiling_contact_envelope", False))
+        )
+
     def _rc_limits(self, now, source, candidate=None):
         free = math.radians(self.rc_free_max_angle_deg)
         contact = math.radians(self.rc_contact_max_angle_deg)
         if source == AttachmentControlCandidate.SOURCE_CEILING:
             if candidate is not None and candidate.phase_valid:
                 state = candidate.control_phase
-                landing_abort = candidate.ceiling_abort_land_requested
+                if self._ceiling_contact_envelope(candidate):
+                    return contact, contact
             else:
                 if not is_fresh(self.ceiling_status_at, self.status_timeout_s, now):
                     return 0.0, 0.0
                 state = self.ceiling_status.state
                 landing_abort = self.ceiling_status.abort_land_requested
-            if state in (
-                CeilingAttachmentStatus.STATE_ATTACH_CONTROL,
-                CeilingAttachmentStatus.STATE_SURFACE_HOLD,
-            ) or (state == CeilingAttachmentStatus.STATE_ABORT and landing_abort):
-                return contact, contact
+                if state in (
+                    CeilingAttachmentStatus.STATE_ATTACH_CONTROL,
+                    CeilingAttachmentStatus.STATE_SURFACE_HOLD,
+                ) or (state == CeilingAttachmentStatus.STATE_ABORT and landing_abort):
+                    return contact, contact
             if state in (
                 CeilingAttachmentStatus.STATE_APPROACH,
                 CeilingAttachmentStatus.STATE_DETACH,
@@ -1627,7 +1641,9 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
                 or current.keep_ownership != candidate.keep_ownership
                 or current.ceiling_abort_land_requested != candidate.ceiling_abort_land_requested
                 or getattr(current, "ceiling_rc_assist_blocked", False)
-                != getattr(candidate, "ceiling_rc_assist_blocked", False)):
+                != getattr(candidate, "ceiling_rc_assist_blocked", False)
+                or getattr(current, "ceiling_contact_envelope", False)
+                != getattr(candidate, "ceiling_contact_envelope", False)):
             return "ceiling_candidate_context_changed"
         if current.kind != candidate.kind:
             return "ceiling_candidate_kind_changed"
@@ -1680,8 +1696,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             seed = getattr(self, "last_published_control", None)
             previous = seed[0] if seed is not None and is_fresh(seed[2], .30, now) else None
             dt = min(.05, max(0., (now-seed[2]).to_sec())) if previous is not None else 0.
-            contact = (candidate.control_phase in (CeilingAttachmentStatus.STATE_ATTACH_CONTROL, CeilingAttachmentStatus.STATE_SURFACE_HOLD)
-                       or (candidate.control_phase == CeilingAttachmentStatus.STATE_ABORT and candidate.ceiling_abort_land_requested))
+            contact = self._ceiling_contact_envelope(candidate)
             q = limit_ceiling_attitude(tuple(getattr(target.orientation, k) for k in "xyzw"), previous,
                 dt, candidate.ceiling_yaw_reference_rad, self.ceiling_motion_settings, contact,
                 follow_hold_yaw=candidate.control_phase == CeilingAttachmentStatus.STATE_SURFACE_HOLD)

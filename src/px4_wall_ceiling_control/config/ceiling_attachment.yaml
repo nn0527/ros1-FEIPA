@@ -179,7 +179,7 @@ ceiling_attachment_decision_node:
   recovery_max_rate_deg_s: 25.0
   recovery_stable_time_s: 0.4
   recovery_timeout_s: 15.0
-  # 脱离阶段按滤波顶距连续确认后，允许水平闭环介入。
+  # 脱离阶段按原始顶距连续确认（或测距失效时按下降量兜底）后，由5°接触包络放宽至10°自由飞行包络并开放水平积分。
   contact_release_distance_m: 0.06
   contact_release_hold_s: 0.2
   odom_position_jump_m: 0.75

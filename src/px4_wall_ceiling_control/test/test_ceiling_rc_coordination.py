@@ -173,14 +173,24 @@ class ManualCoordinationTests(unittest.TestCase):
         self.assertEqual(self.n.motion_controller.xy, (.26, .13))
         self.assertFalse(status.recovery_ready)
 
-    def test_detach_blocks_trim_until_clearance_and_release_confirmed(self):
+    def test_detach_allows_contact_bounded_trim_on_release_then_opens_free_envelope(self):
         self.n.rc_manual_coordination_enabled = False
         self.fx.hold(); self.n.detach_requested = True
         status = self.fx.feed(distance=.055)
-        self.assertTrue(self.n._build_control_candidate(status).ceiling_rc_assist_blocked)
+        early = self.n._build_control_candidate(status)
+        self.assertFalse(self.n.motion_contact_released)
+        self.assertFalse(early.ceiling_rc_assist_blocked)
+        self.assertTrue(early.ceiling_contact_envelope)
+        mux, mux_now = rc_fixtures.CeilingRcAssistTest().fixture()
+        self.assertEqual(mux._rc_limits(mux_now, C.SOURCE_CEILING, early),
+                         (math.radians(mux.rc_contact_max_angle_deg),)*2)
         for _ in range(5): status = self.fx.feed(distance=.15, drop=.1)
+        released = self.n._build_control_candidate(status)
         self.assertTrue(self.n.motion_contact_released)
-        self.assertFalse(self.n._build_control_candidate(status).ceiling_rc_assist_blocked)
+        self.assertFalse(released.ceiling_rc_assist_blocked)
+        self.assertFalse(released.ceiling_contact_envelope)
+        self.assertEqual(mux._rc_limits(mux_now, C.SOURCE_CEILING, released),
+                         (math.radians(mux.rc_free_max_angle_deg),)*2)
         self.n._mechanism_release_confirmed = lambda now: False
         self.assertTrue(self.n._build_control_candidate(status).ceiling_rc_assist_blocked)
 

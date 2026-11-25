@@ -184,7 +184,7 @@ class CeilingMotionMixin:
         # Approach keeps its original reference. Once recovery has qualified,
         # manual correction may move the XY reference without moving height.
         allowed = self.state in (S.STATE_APPROACH, S.STATE_RECOVERY_HOVER) or (
-            self.state == S.STATE_DETACH and self.motion_contact_released)
+            self.state == S.STATE_DETACH and self._mechanism_release_confirmed(now))
         target = (self.motion_settings.rc_manual_position_weight
                   if allowed and self.motion_rc_active and not self.motion_paused
                   and self.motion_drift < self.motion_settings.horizontal_drift_warn_m else 1.)
@@ -405,13 +405,17 @@ class CeilingMotionMixin:
         if (self.state == S.STATE_SURFACE_HOLD and not self.motion_fatal
                 and self._odom_fresh(now) and self._flight_ready(now)
                 and self.odom is not None and odometry_is_finite(self.odom)):
-            # Like wall HOLD, follow wheel-driven twist without following tilt.
+            # Like wall HOLD, follow wheel-driven twist while keeping body-fixed equilibrium trim.
             followed = follow_rotation_about_body_z(
                 tuple(getattr(self.q_hover, k) for k in 'xyzw'),
                 tuple(getattr(self.odom.pose.pose.orientation, k) for k in 'xyzw'))
             if followed is not None:
-                self.q_hover = Quaternion(*followed)
-                self.motion_controller.yaw = euler_from_quaternion(followed)[2]
+                yaw = euler_from_quaternion(followed)[2]
+                if self.motion_controller.xy is not None:
+                    self.q_hover = Quaternion(*self.motion_controller.follow_heading(yaw))
+                else:
+                    self.q_hover = Quaternion(*followed)
+                    self.motion_controller.yaw = yaw
         if self.motion_controller.xy is not None:
             self._update_ceiling_pause(now)
         self._update_ceiling_manual(now)
@@ -547,16 +551,21 @@ class CeilingMotionMixin:
     def _motion_release_ready(self, now):
         if self.motion_contact_released:
             return True
-        if not self._range_fresh(now) or self.range_message is None:
-            self.motion_release_since = self.motion_release_last = None
-            return False
-        if self.motion_release_stamp != self.range_received_at:
-            self.motion_release_stamp = self.range_received_at
-            self.motion_release_since, self.motion_release_last = record_hold_sample(
-                self.distance_filtered_m + 1.e-7 >= self.motion_settings.contact_release_distance_m,
-                self.range_received_at, self.motion_release_since)
-        self.motion_contact_released = held_samples(True, self.motion_release_since,
-            self.motion_release_last, self.motion_settings.contact_release_hold_s)
+        if self._range_fresh(now) and self.range_message is not None:
+            if self.motion_release_stamp != self.range_received_at:
+                self.motion_release_stamp = self.range_received_at
+                self.motion_release_since, self.motion_release_last = record_hold_sample(
+                    self.range_message.range + 1.e-7 >= self.motion_settings.contact_release_distance_m,
+                    self.range_received_at, self.motion_release_since)
+            self.motion_contact_released = held_samples(True, self.motion_release_since,
+                self.motion_release_last, self.motion_settings.contact_release_hold_s)
+            return self.motion_contact_released
+        self.motion_release_since = self.motion_release_last = None
+        z = self._height_feedback(now)
+        if (z is not None and self.detach_start_height_m is not None
+                and self.detach_start_height_m - z >= self.motion_settings.contact_release_distance_m
+                and self._state_age_s(now) >= self.motion_settings.contact_release_hold_s):
+            self.motion_contact_released = True
         return self.motion_contact_released
 
     def _ceiling_recovery_ready(self, now):
@@ -619,8 +628,11 @@ class CeilingMotionMixin:
         if not frozen or self.odom is None or not odometry_is_finite(self.odom):
             return
         free = self.state in (S.STATE_CEILING_ARMED, S.STATE_APPROACH, S.STATE_RECOVERY_HOVER, S.STATE_ABORT) and not (self.state == S.STATE_ABORT and self._landing_abort())
+        detach_contact = False
         if self.state == S.STATE_DETACH:
-            free = self._motion_release_ready(now)
+            released = self._motion_release_ready(now)
+            free = self._mechanism_release_confirmed(now)
+            detach_contact = free and not released
         q = tuple(getattr(self.q_hover, k) for k in 'xyzw')
         velocity = linear_velocity_parent_frame(self.odom, self.odom_twist_in_child_frame)
         # The lock records readiness/consent chronology, not an open-loop attitude.
@@ -644,9 +656,10 @@ class CeilingMotionMixin:
             if output_ready:
                 self.motion_integrated_output = output.header.stamp
             q = controller.attitude((p.x, p.y), velocity[:2], dt,
-                integrate=integral_dt > 0 and not self.motion_paused and self.state != S.STATE_ABORT
+                integrate=integral_dt > 0 and not detach_contact and not self.motion_paused and self.state != S.STATE_ABORT
                     and self._ceiling_manual_settled(),
-                integral_dt=integral_dt, applied_axis=applied_axis, position_weight=self.motion_rc_weight)
+                integral_dt=integral_dt, applied_axis=applied_axis, position_weight=self.motion_rc_weight,
+                contact=detach_contact)
         else:
             controller.horizontal.reset()
         desired_vz = 0.

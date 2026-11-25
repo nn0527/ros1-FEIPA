@@ -111,6 +111,8 @@ class CeilingMotionController:
         self.xy = None
         self.yaw = 0.
         self.axis = (0., 0., 1.)
+        self.capture_yaw = 0.
+        self.capture_axis = (0., 0., 1.)
         self.vertical_support = None
         self.vz_target = 0.
         self.vertical_integral = 0.
@@ -189,12 +191,22 @@ class CeilingMotionController:
     def capture(self, xy, yaw, axis, thrust):
         self.reset()
         self.xy, self.yaw, self.axis = tuple(xy), yaw, tuple(axis)
+        self.capture_yaw, self.capture_axis = yaw, tuple(axis)
         self.vertical_support = thrust * axis[2]
+
+    def follow_heading(self, yaw):
+        """Rotate body-fixed equilibrium trim into world ENU at the new heading."""
+        delta = yaw - self.capture_yaw
+        c, s = math.cos(delta), math.sin(delta)
+        ax0, ay0, az0 = self.capture_axis
+        self.yaw = yaw
+        self.axis = (c * ax0 - s * ay0, s * ax0 + c * ay0, az0)
+        return attitude_from_axis_yaw(self.axis, yaw)
 
     def drift(self, xy):
         return math.hypot(*(a-b for a, b in zip(self.xy, xy))) if self.xy is not None else math.inf
 
-    def attitude(self, xy, velocity, dt, integrate=False, integral_dt=0., applied_axis=None, position_weight=1.):
+    def attitude(self, xy, velocity, dt, integrate=False, integral_dt=0., applied_axis=None, position_weight=1., contact=False):
         s = self.settings
         error = tuple(a-b for a, b in zip(self.xy, xy))
         distance = math.hypot(*error)
@@ -202,9 +214,10 @@ class CeilingMotionController:
                     s.horizontal_position_kp * max(0., distance-s.horizontal_position_deadband_m))
         speed *= max(0., min(1., position_weight))
         desired = tuple(v*speed/distance for v in error) if distance > 0 else (0., 0.)
+        tilt_deg = s.contact_max_tilt_deg if contact else s.attitude_max_tilt_deg
         return self.horizontal.attitude(desired, velocity, self.yaw, dt, self.axis,
             integrate=integrate, integral_dt=integral_dt,
-            max_tilt=math.radians(s.attitude_max_tilt_deg), applied_axis=applied_axis)
+            max_tilt=math.radians(tilt_deg), applied_axis=applied_axis)
 
     def vertical_target(self, desired, dt):
         step = self.settings.vertical_target_acceleration_mps2 * max(0., min(.05, dt))
@@ -222,7 +235,14 @@ def limit_ceiling_attitude(desired, previous, dt, yaw_reference, settings, conta
     tilt = math.radians(settings.contact_max_tilt_deg if contact else settings.attitude_max_tilt_deg)
     target = attitude_from_axis_yaw(cone_axis(rotate_vector(desired, (0., 0., 1.)), tilt), yaw_reference+offset)
     if follow_hold_yaw and previous is not None:
-        # HOLD follows measured wheel rotation; keep the tilt slew/cone intact.
-        previous = attitude_from_axis_yaw(rotate_vector(previous, (0., 0., 1.)), yaw_reference+offset)
+        # HOLD follows measured wheel rotation; rotate body-fixed previous tilt with heading too.
+        prev_axis = rotate_vector(previous, (0., 0., 1.))
+        prev_yaw = euler_from_quaternion(previous)[2]
+        dyaw = (yaw_reference + offset) - prev_yaw
+        c, s = math.cos(dyaw), math.sin(dyaw)
+        rotated_axis = (c * prev_axis[0] - s * prev_axis[1],
+                        s * prev_axis[0] + c * prev_axis[1],
+                        prev_axis[2])
+        previous = attitude_from_axis_yaw(rotated_axis, yaw_reference+offset)
     return limit_recovery_attitude(target, previous, min(.05, max(0., dt)), tilt,
         math.radians(settings.attitude_tilt_slew_deg_s), math.radians(settings.attitude_yaw_slew_deg_s))[0]
