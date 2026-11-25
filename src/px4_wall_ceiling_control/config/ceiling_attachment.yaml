@@ -108,12 +108,16 @@ ceiling_attachment_decision_node:
   # Keep EKF attitude/acceleration and telemetry checks; magnetic ratio is warning-only.
   ekf_mag_ratio_abort_enabled: false
   motion_control_enabled: true
+  # 脱离/恢复阶段直接采用朝下光流模组激光测距投影高度（平地参考），并对短时阶跃毛刺做保持滤波。
+  detach_flow_height_enabled: true
+  detach_flow_height_jump_m: 0.25
+  detach_flow_glitch_hold_s: 1.50
   detach_fused_height_enabled: true
   detach_height_velocity_enabled: true
   detach_drop_m: 0.40
   detach_max_drop_m: 1.50
-  # 接受下降30–50cm；达到范围且竖直速度稳定后进入恢复。
-  detach_height_tolerance_m: 0.10
+  # 下降量达到 detach_drop_m-容差（0.40-0.05=0.35m）且竖直速度稳定后进入恢复（单侧判据，不因过冲回爬）。
+  detach_height_tolerance_m: 0.05
   detach_height_hold_s: 0.30
   detach_settled_speed_mps: 0.05
   contact_settled_speed_mps: 0.10
@@ -180,7 +184,7 @@ ceiling_attachment_decision_node:
   recovery_max_tilt_deg: 12.0
   recovery_max_rate_deg_s: 25.0
   recovery_stable_time_s: 0.4
-  recovery_timeout_s: 15.0
+  recovery_timeout_s: 4.0
   # 脱离阶段按原始顶距连续确认（或测距失效时按下降量兜底）后，由5°接触包络放宽至10°自由飞行包络并开放水平积分。
   contact_release_distance_m: 0.06
   contact_release_hold_s: 0.2

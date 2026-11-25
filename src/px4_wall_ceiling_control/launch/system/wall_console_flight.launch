@@ -64,6 +64,7 @@
   <param name="/wall_perch_decision_node/flip_thrust_slew_per_s" value="0.50" />
   <param name="/wall_perch_decision_node/horizontal_velocity_enabled" value="true" />
   <param name="/wall_perch_decision_node/horizontal_approach_speed_mps" value="0.10" />
+  <param name="/ceiling_attachment_decision_node/detach_flow_height_enabled" value="true" />
   <param name="/ceiling_attachment_decision_node/detach_fused_height_enabled" value="true" />
   <param name="/ceiling_attachment_decision_node/detach_baro_height_enabled" value="false" />
   <param name="/flight_mode_manager_node/ceiling_height_handover_enabled" value="true" />
@@ -82,7 +83,7 @@
   <param name="/ceiling_attachment_decision_node/detach_thrust_transition_s" value="0.30" />
   <param name="/ceiling_attachment_decision_node/detach_thrust_handover_slew_per_s" value="0.20" />
   <param name="/ceiling_attachment_decision_node/detach_max_drop_m" value="1.50" />
-  <param name="/ceiling_attachment_decision_node/detach_height_tolerance_m" value="0.02" />
+  <param name="/ceiling_attachment_decision_node/detach_height_tolerance_m" value="0.05" />
   <param name="/ceiling_attachment_decision_node/detach_height_hold_s" value="0.30" />
   <param name="/ceiling_attachment_decision_node/detach_settled_speed_mps" value="0.05" />
   <param name="/ceiling_attachment_decision_node/contact_settled_speed_mps" value="0.10" />

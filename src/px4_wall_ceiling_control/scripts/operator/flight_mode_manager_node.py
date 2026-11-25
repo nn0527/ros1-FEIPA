@@ -905,7 +905,7 @@ class FlightModeManagerNode(RCTakeoverManager):
                     and status.detach_height_ready
                     and ((status.height_feedback_valid and status.height_reference_ready
                           and self.estimator is not None and self.estimator.pos_vert_abs_status_flag)
-                         if status.height_source == 'px4_fused_hold_relative'
+                         if status.height_source in ('px4_fused_hold_relative', 'optical_flow_laser_hold_relative')
                          else status.baro_fresh and status.baro_reference_ready)
                     and not status.detach_failed
                     and not status.fault_detected)

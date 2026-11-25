@@ -435,6 +435,37 @@ class CeilingMotionLifecycleTests(unittest.TestCase):
         self.assertFalse(status.recovery_ready)
         self.assertGreater(-status.thrust_body_z_normalized, self.n.motion_controller.vertical_support)
 
+    def test_recovery_entry_reanchors_xy_and_clears_detach_drift_pause_deadlock(self):
+        self.hold(); self.n.detach_requested=True; self.feed(distance=.055)
+        self.assertEqual(self.n.state, S.STATE_DETACH)
+        # Drift smoothly past horizontal_drift_pause_m (1.0m default) during DETACH.
+        for x in (.4, .8, 1.2, 1.5, 1.5, 1.5):
+            status = self.feed(distance=.25, x=x, drop=.20)
+        self.assertTrue(status.motion_paused)
+        self.assertIsNotNone(self.n.motion_pause_at)
+        # Complete separation: entering RECOVERY_HOVER must re-anchor XY and clear pause.
+        status = self.feed(distance=.60, x=1.5, drop=.51)
+        self.assertEqual(self.n.state, S.STATE_RECOVERY_HOVER)
+        self.assertEqual(self.n.motion_controller.xy, (1.5, 0.))
+        self.assertFalse(status.motion_paused)
+        self.assertIsNone(self.n.motion_pause_at)
+        for _ in range(8):
+            status = self.feed(distance=.60, x=1.5, drop=.51)
+        self.assertEqual(self.n.state, S.STATE_RECOVERY_HOVER)
+        self.assertTrue(status.recovery_ready)
+
+    def test_recovery_hover_times_out_at_four_seconds_if_unstable(self):
+        self.hold(); self.n.detach_requested=True; self.feed(distance=.055)
+        self.feed(distance=.60, drop=.51, vz=-.35)
+        self.assertEqual(self.n.state, S.STATE_RECOVERY_HOVER)
+        for _ in range(38):
+            status = self.feed(dt=.10, distance=.60, drop=.51, vx=.30)
+        self.assertEqual(self.n.state, S.STATE_RECOVERY_HOVER)
+        for _ in range(4):
+            status = self.feed(dt=.10, distance=.60, drop=.51, vx=.30)
+        self.assertEqual(self.n.state, S.STATE_ABORT)
+        self.assertIn('recovery did not stabilize before timeout', status.reason)
+
 
 class CeilingFinalOutputTests(unittest.TestCase):
     def setUp(self):

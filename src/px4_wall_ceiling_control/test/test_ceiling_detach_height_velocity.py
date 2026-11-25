@@ -40,6 +40,7 @@ class DescentControllerTests(unittest.TestCase):
         self.assertAlmostEqual(self.c.descent_velocity(.01,.15,.5),-.005)
         self.assertEqual(self.c.descent_velocity(0.,.15,.5),0.)
         self.assertGreater(self.c.descent_velocity(-.02,.15,.5),0.)
+        self.assertEqual(self.c.descent_velocity(-.05,.15,.5,allow_climb=False),0.)
 
     def test_overspeed_brake_overrides_negative_integral_and_preserves_limits(self):
         self.c.vertical_integral=-.12
@@ -240,6 +241,18 @@ class DescentLifecycleTests(unittest.TestCase):
         status=self.fx.feed(dt=.02,distance=.055)
         self.assertLess(status.target_vertical_speed_mps,0.)
         self.assertLessEqual(abs(-status.thrust_body_z_normalized-previous),.00401)
+
+    def test_detach_overshoot_never_climbs_back_and_enters_recovery_at_settled_height(self):
+        self.begin()
+        for _ in range(20):self.applied()
+        for drop in (.15,.30,.46):
+            status=self.fx.feed(distance=.6,drop=drop,vz=-.08)
+            self.assertLessEqual(status.target_vertical_speed_mps,0.)
+        for _ in range(6):
+            status=self.fx.feed(distance=.6,drop=.46,vz=0.)
+            self.assertLessEqual(status.target_vertical_speed_mps,0.)
+        self.assertEqual(self.n.state,S.STATE_RECOVERY_HOVER)
+        self.assertAlmostEqual(self.n.motion_recovery_height,-.46,places=5)
 
     def test_fresh_actual_output_is_used_for_ramp_entry(self):
         self.n.surface_hold_thrust=.55

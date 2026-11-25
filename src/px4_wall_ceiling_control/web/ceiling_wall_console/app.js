@@ -52,9 +52,11 @@ function ceilingDetailView(s){
   if(c.abort_land_requested)hold=!state?.connected?"飞控通信不可用；ABORT已锁存，依靠PX4内部失联保护，无法确认降落":state?.mode==="AUTO.LAND"?"飞控已确认 AUTO.LAND":"安全异常中止；正在请求 AUTO.LAND，尚未确认";
   let descent="尚未进入脱离下降";
   if(["DETACH","RECOVERY_HOVER"].includes(c.state_name)){
-    const fused=c.height_source==="px4_fused_hold_relative";
+    const flowLaser=c.height_source==="optical_flow_laser_hold_relative";
+    const fused=flowLaser||c.height_source==="px4_fused_hold_relative";
     const valid=fused?c.height_feedback_valid&&c.height_reference_ready:c.baro_fresh&&c.baro_reference_ready;
-    descent=valid?(fused?"PX4融合下降 ":"气压下降 ")+number(c.descended_height_m,3)+" m / "+(Number.isFinite(c.detach_target_drop_m)&&c.detach_target_drop_m>0?number(c.detach_target_drop_m,2)+" m":"目标待反馈")+"；"+(c.detach_height_ready?"下降准入已达标":"等待高度及速度稳定"):(fused?"融合高度/测距或保持参考无效，不回退气压判定":"气压或保持参考无效，无法确认下降达标");
+    const label=flowLaser?"光流激光下降 ":fused?"PX4融合下降 ":"气压下降 ";
+    descent=valid?label+number(c.descended_height_m,3)+" m / "+(Number.isFinite(c.detach_target_drop_m)&&c.detach_target_drop_m>0?number(c.detach_target_drop_m,2)+" m":"目标待反馈")+"；"+(c.detach_height_ready?"下降准入已达标":"等待高度及速度稳定"):(fused?"融合高度/测距或保持参考无效，不回退气压判定":"气压或保持参考无效，无法确认下降达标");
     if(c.state_name==="DETACH"&&Number.isFinite(c.detach_max_drop_m)&&c.detach_max_drop_m>0)descent+="；下降超过 "+number(c.detach_max_drop_m,2)+" m 中止";
     if(Number.isFinite(c.vertical_integral_thrust))descent+="；速度积分修正 "+number(c.vertical_integral_thrust,3);
     if(fused)descent+="；气压对照 "+(c.baro_fresh&&c.baro_reference_ready?number(c.baro_descended_height_m,3)+" m":"未就绪");
@@ -110,11 +112,11 @@ function view(s,busy=false){
   else if(!control)detachReason="请先申请控制权";
   else if(!complete)detachReason="脱离所需反馈缺失或过期";
   else if(owner===2||operator?.mode===3)detachReason="当前执行侧吸，请使用侧吸区的离墙按钮";
-  else if(ceiling?.height_source==="px4_fused_hold_relative" && (!ceiling.height_feedback_valid||!ceiling.height_reference_ready))detachReason="融合高度、测距有效性或保持参考未就绪";
+  else if(["px4_fused_hold_relative","optical_flow_laser_hold_relative"].includes(ceiling?.height_source) && (!ceiling.height_feedback_valid||!ceiling.height_reference_ready))detachReason="高度测距有效性或保持参考未就绪";
   else if(ceiling?.height_source==="barometer_hold_relative" && (!ceiling.baro_fresh||!ceiling.baro_reference_ready))detachReason="气压数据或保持高度参考未就绪";
   else if(s.can_ceiling_detach)detachReason="脱离入口已就绪";
   const canAttach=control && complete && safe && idle && state.mode==="POSCTL" && ceiling?.state_name==="NORMAL_FLIGHT" && !busy && !!s.can_ceiling;
-  const selectedHeightReady=ceiling?.height_source==="px4_fused_hold_relative"?ceiling.height_feedback_valid&&ceiling.height_reference_ready:ceiling?.height_source==="barometer_hold_relative"?ceiling.baro_fresh&&ceiling.baro_reference_ready:true;
+  const selectedHeightReady=["px4_fused_hold_relative","optical_flow_laser_hold_relative"].includes(ceiling?.height_source)?ceiling.height_feedback_valid&&ceiling.height_reference_ready:ceiling?.height_source==="barometer_hold_relative"?ceiling.baro_fresh&&ceiling.baro_reference_ready:true;
   const canDetach=control && complete && safe && selectedHeightReady && ceilingSelected && owner===1 && operator?.mode===2 && operator.enabled && phase==="ACTIVE" && state.mode==="OFFBOARD" && ceiling?.state_name==="SURFACE_HOLD" && !ceiling.fault_detected && !ceiling.detach_failed && !!fresh(s,"setpoint") && !busy && !!s.can_ceiling_detach;
   const canHandover=control && complete && safe && owner===1 && phase==="ACTIVE" && state.mode==="OFFBOARD"
     && ceiling?.state_name==="RECOVERY_HOVER" && ceiling.recovery_ready && ceiling.recovery_lock_time>0
@@ -309,7 +311,7 @@ function paint(s){
   const failsafe=ceilingFailsafeView(s);
   text("ceilingFailsafeState",failsafe.state);text("ceilingFailsafeRC",failsafe.rc);text("ceilingFailsafeLoss",failsafe.loss);text("ceilingFailsafeReason",failsafe.reason);
   const cm=v.live?v.ceiling:null;
-  text("ceilingMotion",cm?.motion_control_enabled?"水平漂移 "+n(cm.horizontal_drift_m)+" m；水平速度 "+n(cm.horizontal_speed_mps)+" m/s；实测倾角 "+n(cm.actual_tilt_deg)+"°；角速度 "+n(cm.actual_body_rate_deg_s)+"°/s；"+(cm.motion_paused?"竖直运动暂停；":"")+(cm.motion_reason||"")+(cm.height_source==="px4_fused_hold_relative"?"；融合高度 "+n(cm.fused_height_m)+" m；融合竖速 "+n(cm.fused_vertical_speed_mps)+" m/s；气压仅辅助对照":""):"水平稳定控制：等待反馈");
+  text("ceilingMotion",cm?.motion_control_enabled?"水平漂移 "+n(cm.horizontal_drift_m)+" m；水平速度 "+n(cm.horizontal_speed_mps)+" m/s；实测倾角 "+n(cm.actual_tilt_deg)+"°；角速度 "+n(cm.actual_body_rate_deg_s)+"°/s；"+(cm.motion_paused?"竖直运动暂停；":"")+(cm.motion_reason||"")+(["px4_fused_hold_relative","optical_flow_laser_hold_relative"].includes(cm.height_source)?(cm.height_source==="optical_flow_laser_hold_relative"?"；光流测距高度 ":"；融合高度 ")+n(cm.fused_height_m)+" m；融合竖速 "+n(cm.fused_vertical_speed_mps)+" m/s；气压仅辅助对照":""):"水平稳定控制：等待反馈");
   text("receipt","顶吸回执："+ceilingReceipt(s));
   document.querySelectorAll("#ceilingSteps li").forEach((el,i)=>el.classList.toggle("current",v.live&&i===(stage==="已交还遥控"?6:v.step)));
   const hw=w.wall;

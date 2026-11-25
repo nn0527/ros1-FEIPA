@@ -44,6 +44,9 @@ class FaultLandingTests(unittest.TestCase):
             self.n.state = state
             self.n._enter_state(S.STATE_ABORT, rospy.Time.now(), 'stage timeout')
             self.assert_landing()
+            status = self.n._build_status(rospy.Time.now(), .02)
+            self.assertAlmostEqual(-status.thrust_body_z_normalized, self.n.motion_controller.vertical_support)
+            self.assertLess(-status.thrust_body_z_normalized, self.n._surface_hold_thrust())
             identity = self.n.abort_maneuver_id
             self.n.detach_requested = True
             self.n._update_state_machine(rospy.Time.now())

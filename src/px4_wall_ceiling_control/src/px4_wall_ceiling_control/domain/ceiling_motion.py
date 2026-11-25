@@ -66,7 +66,7 @@ class CeilingMotionSettings:
     recovery_max_tilt_deg: float = 10.
     recovery_max_rate_deg_s: float = 20.
     recovery_stable_time_s: float = .50
-    recovery_timeout_s: float = 15.
+    recovery_timeout_s: float = 4.
     contact_release_distance_m: float = .06
     contact_release_hold_s: float = .20
     odom_position_jump_m: float = .75
@@ -151,10 +151,10 @@ class CeilingMotionController:
             self.detach_transition_active = False
         return self.detach_transition_command
 
-    def descent_velocity(self, height_error, speed_limit, height_kp):
+    def descent_velocity(self, height_error, speed_limit, height_kp, allow_climb=True):
         """Mirror ascent's distance/proportional/braking envelope; ENU positive up."""
         if height_error <= 0.:
-            return min(.10, -height_kp*height_error)
+            return min(.10, -height_kp*height_error) if allow_climb else 0.
         return -min(speed_limit, height_kp*height_error,
                     math.sqrt(2.*self.settings.vertical_target_acceleration_mps2*height_error))
 
