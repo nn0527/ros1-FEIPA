@@ -41,6 +41,8 @@ class CeilingMotionMixin:
         self.ceiling_ekf_component = int(rospy.get_param('/mavros/target_component_id', 1))
         self.motion_enabled = bool(rospy.get_param('~motion_control_enabled', False))
         self.motion_settings = CeilingMotionSettings.read(rospy.get_param)
+        if self.motion_settings.detach_brake_speed_mps < self.detach_down_speed_mps:
+            raise ValueError('detach_brake_speed_mps must be >= detach_down_speed_mps')
         self.motion_controller = CeilingMotionController(self.motion_settings)
         self.motion_equilibrium = HorizontalEquilibrium(
             window=self.motion_settings.motion_equilibrium_window_s,
@@ -697,15 +699,13 @@ class CeilingMotionMixin:
             and self.motion_ready and not self.motion_fatal
             and self._flight_ready(now) and self._height_feedback(now) is not None
             and self._mechanism_release_confirmed(now))
-        if braking:
-            desired_vz = max(0., desired_vz)
-            controller.vz_target = max(0., controller.vz_target)
         target_vz = controller.vertical_target(desired_vz, dt)
         self.motion_last_target_vz = target_vz
         status.target_vertical_speed_mps = target_vz
         if self.state in (S.STATE_CEILING_ARMED, S.STATE_APPROACH, S.STATE_DETACH, S.STATE_RECOVERY_HOVER, S.STATE_ABORT) and not status.abort_land_requested:
             if self.state != S.STATE_DETACH or self._mechanism_release_confirmed(now):
                 support = controller.vertical_support
+                detach_thrust_max = min(self.max_thrust, support + .12)
                 axis_z = max(.80, rotate_vector(q, (0., 0., 1.))[2])
                 if contact_pressure:
                     thrust = self._surface_hold_thrust()
@@ -729,10 +729,10 @@ class CeilingMotionMixin:
                     if not active or self.motion_vertical_sample is None or self.motion_vertical_output is None or sample_dt > 0.:
                         self.motion_vertical_sample = sample
                         self.motion_vertical_output = output.header.stamp if active else None
-                    if controller.detach_transition_active:
-                        sample_dt = 0.  # Do not wind up a descent while entry pressure is transitioning.
+                    if controller.detach_transition_active or braking:
+                        sample_dt = 0.  # Do not wind up vertical integral during entry transition or overspeed braking.
                     thrust = controller.vertical_pi(velocity[2], axis_z, self.detach_min_thrust,
-                        min(self.max_thrust, support+.12), sample_dt)
+                        detach_thrust_max, sample_dt)
                     if controller.detach_transition_active:
                         ramp_dt = max(0., (now-getattr(self,'motion_detach_transition_tick',now)).to_sec())
                         self.motion_detach_transition_tick = now
@@ -743,10 +743,9 @@ class CeilingMotionMixin:
                 entry_transition = self.detach_height_velocity_enabled and self.state in (S.STATE_DETACH,S.STATE_RECOVERY_HOVER) and controller.detach_transition_active
                 if braking:
                     thrust = controller.descent_braking_thrust(thrust, velocity[2], axis_z,
-                        self.detach_min_thrust,
-                        self.max_thrust if entry_transition else min(self.max_thrust, support+.12))
-                status.thrust_body_z_normalized = (-clamp(thrust,self.detach_min_thrust,self.max_thrust) if contact_pressure or entry_transition else
-                    -clamp(thrust, self.detach_min_thrust, min(self.max_thrust, support+.12)))
+                        self.detach_min_thrust, detach_thrust_max)
+                status.thrust_body_z_normalized = (-clamp(thrust,self.detach_min_thrust,self.max_thrust) if contact_pressure or (entry_transition and not braking) else
+                    -clamp(thrust, self.detach_min_thrust, detach_thrust_max))
                 status.attitude_setpoint = Quaternion(*q)
                 status.attitude_setpoint_valid = True
         if braking:

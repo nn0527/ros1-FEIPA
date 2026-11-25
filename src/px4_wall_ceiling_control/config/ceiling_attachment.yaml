@@ -164,8 +164,10 @@ ceiling_attachment_decision_node:
   motion_equilibrium_max_spread_deg: 3.0
   motion_capture_timeout_s: 2.0
   vertical_speed_kp: 0.3
-  # ENU竖直速度小于-0.10m/s时制动；保留真实反馈及原推力上限。
-  detach_brake_speed_mps: 0.10
+  # 脱离目标下降速度与超速制动阈值：制动阈值须高于正常下降速度，避免正常下降误触发急刹振荡。
+  detach_down_speed_mps: 0.15
+  # ENU竖直速度小于-0.22m/s时按超速量连续托底制动，不硬清零目标速度且冻结竖直积分。
+  detach_brake_speed_mps: 0.22
   vertical_target_acceleration_mps2: 0.15
   detach_min_down_speed_mps: 0.05
   recovery_height_kp: 0.5

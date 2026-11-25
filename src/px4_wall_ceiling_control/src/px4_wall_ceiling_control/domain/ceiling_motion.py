@@ -51,7 +51,7 @@ class CeilingMotionSettings:
     motion_fcu_target_timeout_s: float = .35
     motion_capture_timeout_s: float = 2.
     vertical_speed_kp: float = .30
-    detach_brake_speed_mps: float = .10
+    detach_brake_speed_mps: float = .22
     detach_velocity_ki: float = .10
     detach_integral_limit: float = .12
     detach_thrust_transition_s: float = .30
