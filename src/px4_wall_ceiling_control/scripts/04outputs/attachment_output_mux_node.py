@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single MAVROS attitude publisher with bounded, direct RC stick trim."""
+# 输出仲裁节点：从任务请求中选出当前可用的控制指令，通过 MAVROS 发给飞控。
 
 import math
 import json
@@ -65,6 +65,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
 
     ATTITUDE_AND_THRUST_MASK = MavrosSetpointBuilder.ATTITUDE_AND_THRUST_MASK
 
+    # 节点设置：读取输出限制，连接决策、飞控和遥控话题，启动定时输出。
     def __init__(self):
         install_kill_guard(self, rospy, String)
         self.output_enabled = bool(rospy.get_param("~output_enabled", False))
@@ -230,9 +231,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         self.wall_retired_maneuvers = set()
         self.wall_candidate_rejection = ""
         self.last_wall_command = None
-        # Bound final publication too: the decision timer may run normally
-        # while this node alone stalls. Use the same flip thrust slew and the
-        # peak angular speed of its quintic trajectory, with a shared dt cap.
         flip_time = float(rospy.get_param("/wall_perch_decision_node/flip_time_s", 1.0))
         flip_angle = abs(float(rospy.get_param("/wall_perch_decision_node/wall_angle_deg", 90.0)))
         self.wall_maneuver_rate_rad_s = math.radians(1.875 * flip_angle / max(.01, flip_time))
@@ -364,7 +362,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
                 self._on_fcu_attitude_target,
                 queue_size=10,
             )
-        # Subscribe independently of optional attitude trim for explicit takeover.
         rospy.Subscriber(
             rospy.get_param("~rc_topic", "/mavros/rc/in"),
             RCIn,
@@ -403,6 +400,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         if not self.output_enabled:
             rospy.logwarn("combined attachment MAVROS output is disabled")
 
+    # 吸顶指令入口：检查候选消息的来源和时间，保存本轮可用指令。
     def _on_ceiling_candidate(self, message):
         if message.source != AttachmentControlCandidate.SOURCE_CEILING:
             rospy.logerr_throttle(1.0, "invalid source on ceiling candidate topic")
@@ -440,6 +438,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             self.ceiling_candidate_at = now
             self.ceiling_candidate_snapshot = (message, now)
 
+    # 贴墙指令检查：核对任务编号、指令类型和数据，返回不能使用的原因。
     def _wall_candidate_problem(self, message, now):
         if message is not None and getattr(message, 'incline_active', False):
             settings = self._incline_output_settings()
@@ -487,6 +486,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             return 'departure_support_payload_mismatch'
         return ""
 
+    # 贴墙任务收尾：清理上一轮任务记录，防止旧指令再次生效。
     def _retire_wall_maneuver(self):
         maneuver = getattr(self, "wall_maneuver_id", None)
         retired = getattr(self, "wall_retired_maneuvers", set())
@@ -502,6 +502,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         self.last_published_control = None
         self.wall_continuity_fcu_snapshot = None
 
+    # 贴墙指令入口：检查收到的指令，更新本轮任务和最新候选记录。
     def _on_wall_candidate(self, message):
         now = rospy.Time.now()
         reason = self._wall_candidate_problem(message, now)
@@ -547,16 +548,16 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             self.wall_maneuver_closed = True
         self.wall_candidate = message
         self.wall_candidate_at = now
-        # Publish an atomic pair: timer and phase helpers must never pair a
-        # newly received message with an earlier message's receipt timestamp.
         self.wall_candidate_snapshot = (message, now)
 
+    # 贴墙控制信息：取出当前有效的贴墙控制数据。
     def _wall_control(self, now, candidate=None):
         if candidate is None:
             snapshot = getattr(self, "wall_candidate_snapshot", None)
             candidate = snapshot[0] if snapshot is not None else getattr(self, "wall_candidate", None)
         return candidate if not self._wall_candidate_problem(candidate, now) else None
 
+    # 飞控状态：记录连接、解锁和飞行模式的变化，更新交接记录。
     def _on_state(self, message):
         now = rospy.Time.now()
         previous_mode = (
@@ -585,8 +586,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
                     self.handover_start_thrust = float(
                         self.fcu_attitude_target.thrust
                     )
-                    # Start the ramp only when the behavior candidate first owns
-                    # the output. Until then prestream holds this exact thrust.
                     self.handover_started_at = None
                     rospy.loginfo(
                         "captured pilot-mode handover thrust %.3f",
@@ -604,10 +603,8 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         self.flight_state = message
         self.flight_state_at = now
 
+    # 飞控目标反馈：记下飞控实际报告的姿态和推力目标，供接管时参考。
     def _on_fcu_attitude_target(self, message):
-        # Once OFFBOARD is active this topic reflects the external command.
-        # Keep that echo separate from the pilot-mode handover baseline. It is
-        # used only to resume bounded publication after an output interruption.
         if self.flight_state is not None and self.flight_state.mode.upper() == "OFFBOARD":
             self.wall_continuity_fcu_snapshot = (message, rospy.Time.now())
             return
@@ -617,15 +614,17 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         self.fcu_attitude_target = message
         self.fcu_attitude_target_at = rospy.Time.now()
 
+    # 里程计反馈：保存飞机姿态、速度和收到消息的时间。
     def _on_odom(self, message):
         self.odom = message
         self.odom_at = rospy.Time.now()
 
+    # 遥控器校准：从飞控读取通道映射和摇杆校准参数。
     def _load_rc_calibration(self):
-        # Fail startup rather than guess stick channels or direction.
         rospy.wait_for_service("/mavros/param/get", timeout=5.0)
         get = rospy.ServiceProxy("/mavros/param/get", ParamGet)
         deadline = time.monotonic() + 20.0
+        # 单项参数读取：按名称查询飞控参数，取出需要的整数或浮点值。
         def read(name, integer=False):
             while not rospy.is_shutdown():
                 response = get(param_id=name)
@@ -654,13 +653,13 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         if len({self.rc_calibration[axis][0] for axis in axes}) != len(axes):
             raise ValueError("Calibrated RC axes require distinct channels")
         self.rc_roll_channel_index = self.rc_calibration["roll"][0]
-        # Keep legacy validation valid, even when only roll/yaw assist is used.
         second = "pitch" if "pitch" in axes else "yaw"
         self.rc_pitch_channel_index = self.rc_calibration[second][0]
         rospy.loginfo("Calibrated RC correction channels: %s", ", ".join(
             "%s=%d" % (axis, self.rc_calibration[axis][0] + 1) for axis in axes
         ))
 
+    # 校准后的摇杆：按当前指令来源和遥控反馈取得可用的摇杆输入。
     def _calibrated_rc_axes(self, now, source):
         ceiling = source == AttachmentControlCandidate.SOURCE_CEILING
         if source == AttachmentControlCandidate.SOURCE_NONE:
@@ -671,14 +670,13 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             return ("roll", "yaw")
         return ()
 
+    # 摇杆偏移量：把指定通道的读数换算成相对中位的比例。
     def _calibrated_rc_fraction(self, axis):
         index, low, center, high, reverse = self.rc_calibration[axis]
         value = stick_fraction(self.rc_channels, index, low, center, high, self.rc_deadzone, reverse)
-        # PX4 yaw is clockwise in NED; ROS heading is counterclockwise in ENU.
-        # Calibrated positive pitch stick means forward/nose-down: positive
-        # body-FLU pitch, so pitch needs no additional inversion after RCn_REV.
         return -value if axis == "yaw" and value is not None else value
 
+    # 横滚和偏航范围：按当前任务确定飞手能修正多少。
     def _roll_yaw_limits(self, now, source, candidate=None):
         roll = math.radians(self.rc_free_max_angle_deg)
         yaw = math.radians(self.rc_yaw_max_deg)
@@ -690,13 +688,12 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             if state in (WallPerchStatus.STATE_FLIP_TO_WALL, WallPerchStatus.STATE_WALL_CAPTURE,
                          WallPerchStatus.STATE_WALL_HOLD, WallPerchStatus.STATE_WALL_PIN,
                          WallPerchStatus.STATE_DETACH_ROTATE):
-                # The wall maneuver owns these axes; no RC trim during flip-to-detach.
                 return 0.0, 0.0
         return roll, yaw
 
+    # 遥控姿态修正：把校准后的摇杆输入加到任务给出的目标姿态上。
     def _calibrated_rc_attitude(self, now, quaternion, source, candidate=None):
         axes = self._calibrated_rc_axes(now, source)
-        # Do not change ALTCTL prestream targets or retain a trim across handovers.
         flight = getattr(self, "flight_state", None)
         if (flight is None or not is_fresh(self.flight_state_at, self.state_timeout_s, now)
                 or flight.mode.upper() != "OFFBOARD"):
@@ -705,7 +702,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             self.rc_trim_axes = axes
             return quaternion
         if getattr(self, "rc_trim_axes", axes) != axes:
-            # Never carry a wall yaw trim into ceiling flight (or pitch back to wall).
             self.rc_roll_rad = self.rc_pitch_rad = self.rc_yaw_rad = 0.0
             self.rc_trim_at = now
         self.rc_trim_axes = axes
@@ -729,7 +725,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             applied["roll"], applied["pitch"], applied["yaw"]
         )
         self.rc_trim_at = now
-        # Reuse the body-axis trim; world-up yaw is used only for wall assistance.
         yaw_q = (0, 0, math.sin(self.rc_yaw_rad/2), math.cos(self.rc_yaw_rad/2))
         values = (quaternion.x, quaternion.y, quaternion.z, quaternion.w)
         values = quaternion_normalize(quaternion_multiply(
@@ -743,13 +738,14 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         self.rc_preview_publisher.publish(preview)
         return Quaternion(x=values[0], y=values[1], z=values[2], w=values[3])
 
+    # 遥控消息：记录各通道读数和时间，供后续判断和姿态修正使用。
     def _on_rc(self, message):
         self.rc_source_stamp = message.header.stamp
         self.rc_channels = tuple(message.channels)
         self.rc_at = rospy.Time.now()
         if (getattr(self, "rc_roll_yaw_enabled", False)
                 or getattr(self, "rc_ceiling_roll_pitch_enabled", False)):
-            return  # Publish applied correction from the output path, not raw sticks.
+            return
         roll = stick_fraction(
             self.rc_channels, self.rc_roll_channel_index, self.rc_pwm_low,
             self.rc_pwm_center, self.rc_pwm_high, self.rc_deadzone,
@@ -767,22 +763,27 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             preview.vector.y = pitch * self.rc_free_max_angle_deg
             self.rc_preview_publisher.publish(preview)
 
+    # 吸顶状态：保存吸顶节点报告的任务进度。
     def _on_ceiling_status(self, message):
         self.ceiling_status = message
         self.ceiling_status_at = rospy.Time.now()
 
+    # 贴墙状态：保存贴墙节点报告的任务进度。
     def _on_wall_status(self, message):
         self.wall_status = message
         self.wall_status_at = rospy.Time.now()
 
+    # 操作指令：记录操作者选择的模式以及收到指令的时间。
     def _on_operator(self, message):
         self.operator = message
         self.operator_at = rospy.Time.now()
 
+    # 预发送请求：记下模式管理器是否要求提前发送控制目标。
     def _on_prestream(self, message):
         self.prestream_requested = bool(message.data)
         self.prestream_at = rospy.Time.now()
 
+    # 吸顶指令时效：检查最近的吸顶指令是否还能使用。
     def _ceiling_fresh(self, now):
         return bool(
             getattr(self, "ceiling_output_enabled", False)
@@ -796,15 +797,18 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
                 self.ceiling_candidate.header.stamp, self.ceiling_candidate_timeout_s, now, future_tolerance_s=0.))
         )
 
+    # 贴墙记录时效：检查指定的贴墙候选记录是否已过期。
     def _wall_snapshot_fresh(self, snapshot, now):
         candidate, received = snapshot if snapshot is not None else (None, None)
         return bool(getattr(self, "wall_output_enabled", False)
                     and is_fresh(received, getattr(self, "wall_candidate_timeout_s", .20), now)
                     and not self._wall_candidate_problem(candidate, now))
 
+    # 当前贴墙指令：检查最新保存的贴墙记录是否仍然有效。
     def _wall_fresh(self, now):
         return self._wall_snapshot_fresh(getattr(self, "wall_candidate_snapshot", None), now)
 
+    # 操作模式：读取当前有效的操作指令，判断操作者选择了哪种任务。
     def _operator_mode(self, now):
         if not is_fresh(
             getattr(self, "operator_at", None),
@@ -817,18 +821,21 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             return OperatorCommand.MODE_STANDBY
         return OperatorCommand.MODE_WALL if operator.mode == OperatorCommand.MODE_INCLINE else operator.mode
 
+    # 操作回中：检查操作请求是否已回到允许交接的中立状态。
     def _operator_neutral(self, now):
         return self._operator_mode(now) in (
             OperatorCommand.MODE_MANUAL,
             OperatorCommand.MODE_STANDBY,
         )
 
+    # 时间换算：把传入的时间值换成秒，供仲裁器比较。
     @staticmethod
     def _time_to_sec(value):
         if value is None:
             return None
         return value.to_sec() if hasattr(value, "to_sec") else float(value)
 
+    # 仲裁器准备：取得负责分配输出控制权的仲裁器，必要时创建它。
     def _ensure_owner_arbiter(self):
         arbiter = getattr(self, "owner_arbiter", None)
         handoff_dwell_s = getattr(self, "handoff_dwell_s", 0.50)
@@ -843,6 +850,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         )
         return arbiter
 
+    # 仲裁结果同步：把当前控制权和交接等待状态记回节点。
     def _sync_arbiter_state(self, arbiter):
         self.owner = arbiter.owner
         self.interlock_active = arbiter.interlock_active
@@ -852,6 +860,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             else rospy.Time.from_sec(arbiter.interlock_clear_since_s)
         )
 
+    # 控制权请求：整理候选指令的有效性，以及任务是否要申请或继续持有控制权。
     def _candidate_intent(self, candidate, fresh, enabled, required_mode):
         return CandidateIntent(
             enabled=enabled,
@@ -862,6 +871,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             required_operator_mode=required_mode,
         )
 
+    # 本轮控制权：结合操作模式和两个任务的请求，决定谁可以输出。
     def _update_owner(self, now):
         arbiter = self._ensure_owner_arbiter()
         operator_mode = self._operator_mode(now)
@@ -893,6 +903,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         if event.interlock_cleared:
             rospy.loginfo("attachment owner interlock cleared")
 
+    # 飞控输出条件：检查飞控状态与急停等条件是否允许发送任务指令。
     def _flight_ready(self, now):
         if not kill_clear(self, now):
             return False
@@ -905,6 +916,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         )
         return ready
 
+    # 里程计时效：检查当前姿态和速度反馈是否仍可用于计算输出。
     def _odom_fresh(self, now):
         if self.odom is None or not is_fresh(
             self.odom_at, self.odom_timeout_s, now
@@ -922,6 +934,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             return odometry_attitude_horizontal_is_finite(self.odom, self.odom_twist_in_child_frame)
         return odometry_is_finite(self.odom)
 
+    # 目标消息生成器：取得用于构造 MAVROS 指令的对象。
     def _get_setpoint_builder(self):
         builder = getattr(self, "setpoint_builder", None)
         if builder is None:
@@ -934,6 +947,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             self.setpoint_builder = builder
         return builder
 
+    # 遥控就绪检查：按当前输出来源和配置检查遥控输入是否可用。
     def _rc_ready(self, now, source=AttachmentControlCandidate.SOURCE_NONE):
         if not getattr(self, "rc_assist_enabled", False):
             return True
@@ -953,6 +967,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             )
         )
 
+    # 吸顶接触阶段：从候选指令判断是否应使用接触阶段的修正范围。
     @staticmethod
     def _ceiling_contact_envelope(candidate):
         return bool(
@@ -966,6 +981,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
                 and getattr(candidate, "ceiling_contact_envelope", False))
         )
 
+    # 摇杆修正上限：按任务和动作阶段选择允许的遥控修正幅度。
     def _rc_limits(self, now, source, candidate=None):
         free = math.radians(self.rc_free_max_angle_deg)
         contact = math.radians(self.rc_contact_max_angle_deg)
@@ -1011,6 +1027,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             return contact, contact
         return free, free
 
+    # 辅助姿态：在任务姿态上叠加允许的飞手修正。
     def _assisted_attitude(self, now, quaternion, source, candidate=None):
         if (source == AttachmentControlCandidate.SOURCE_CEILING and candidate is not None
                 and candidate.ceiling_rc_assist_blocked):
@@ -1048,7 +1065,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             if self.rc_trim_at is not None else 0.02
         )
         step = math.radians(self.rc_slew_deg_s) * max(0.0, min(elapsed, 0.1))
-        # A phase change may tighten the allowed trim immediately.
         self.rc_roll_rad = max(-limits[0], min(self.rc_roll_rad, limits[0]))
         self.rc_pitch_rad = max(-limits[1], min(self.rc_pitch_rad, limits[1]))
         self.rc_roll_rad = slew(self.rc_roll_rad, desired_roll, step)
@@ -1058,8 +1074,8 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         x, y, z, w = trim_attitude(values, self.rc_roll_rad, self.rc_pitch_rad)
         return self._preflip_bias_attitude(now, Quaternion(x=x, y=y, z=z, w=w), source, candidate)
 
+    # 翻转前的姿态偏置：按配置调整翻转前的目标姿态。
     def _preflip_bias_attitude(self, now, quaternion, source, candidate=None):
-        # ROS body FLU: positive roll tilts upward thrust toward body right (-Y).
         flight = getattr(self, "flight_state", None)
         status = getattr(self, "wall_status", None)
         control = self._wall_control(now, candidate) if source == AttachmentControlCandidate.SOURCE_WALL else None
@@ -1082,7 +1098,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
                                             WallPerchStatus.STATE_STABILIZE_HOVER, WallPerchStatus.STATE_SLOW_APPROACH)
             and not horizontal_enabled)
         if getattr(self, "approach_attitude_limits_enabled", False):
-            # Pause metadata is from the same candidate, including neutral hold.
             allowed = allowed and state == WallPerchStatus.STATE_SLOW_APPROACH and not paused
         applied = 0.0
         if allowed:
@@ -1098,7 +1113,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             quaternion = Quaternion(x=values[0], y=values[1], z=values[2], w=values[3])
             self.preflip_bias_rad = bias
         else:
-            # Clear immediately on phase loss; never carry this bias into flip or recovery.
             self.preflip_bias_rad = 0.0
         self.preflip_bias_at = now
         publisher = getattr(self, "preflip_bias_publisher", None)
@@ -1106,6 +1120,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             publisher.publish(Float32(data=math.degrees(applied)))
         return quaternion
 
+    # 水平姿态：生成机身回到水平时的参考朝向。
     def _level_attitude(self):
         orientation = self.odom.pose.pose.orientation
         yaw = euler_from_quaternion(
@@ -1113,6 +1128,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         )[2]
         return Quaternion(z=math.sin(yaw / 2.0), w=math.cos(yaw / 2.0))
 
+    # 交接起点检查：确认用于平滑切换的飞控反馈是否有效。
     def _handover_source_ready(self, now):
         if not getattr(self, "match_fcu_thrust_on_handover", False):
             return True
@@ -1125,11 +1141,9 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         if target.type_mask & AttitudeTarget.IGNORE_THRUST:
             return False
         thrust = float(target.thrust)
-        # The takeover sample is allowed across MAVROS' complete normalized
-        # multicopter thrust range. Behavior output returns to max_thrust after
-        # the bumpless ramp completes.
         return bool(math.isfinite(thrust) and 0.0 <= thrust <= 1.0)
 
+    # 模式管理进度：接收接管或交回阶段，并记录相关状态。
     def _on_manager_phase(self, message):
         if (getattr(self, "ceiling_motion_enabled", False) and message.data == 'ENTERING'
                 and getattr(self, 'manager_phase', '') != 'ENTERING'
@@ -1142,12 +1156,14 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         self.manager_phase = message.data
         self.manager_phase_at = rospy.Time.now()
 
+    # 取消时的升降记录：清除上一轮取消操作留下的竖直控制数据。
     def _reset_cancel_vertical(self):
         self.cancel_vertical_latched = False
         self.cancel_vertical_reference = None
         self.cancel_vertical_telemetry = None
         self.cancel_vertical_previous = self.cancel_vertical_previous_at = None
 
+    # 取消时的升降控制：判断当前是否还需要在交回前控制升降。
     def _cancel_vertical_active(self, now):
         flight = getattr(self, "flight_state", None)
         if (getattr(self, "owner", self.OWNER_NONE) != self.OWNER_NONE or flight is None
@@ -1157,9 +1173,9 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         if (getattr(self, "manager_phase", "") == "CANCELING_ENTRY"
                 and is_fresh(getattr(self, "manager_phase_at", None), 1.5, now)):
             self.cancel_vertical_latched = True
-        # Once canceled, stale phase feedback must never restore fixed thrust.
         return getattr(self, "cancel_vertical_latched", False)
 
+    # 取消后的控制目标：计算过渡期间使用的姿态和推力。
     def _cancel_vertical_target(self, now):
         if not self._odom_fresh(now):
             return None
@@ -1175,12 +1191,10 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             measured = odom.pose.pose.orientation
             q = tuple(getattr(measured, k) for k in "xyzw")
             axis, _ = axis_yaw(q)
-            # Capture a vertical feedforward once; never learn our OFFBOARD echo.
             self.cancel_vertical_reference = (z, start * max(0.0, axis[2]), self._level_attitude())
             rospy.logwarn("Canceled OFFBOARD entry: vertical feedback active at z=%.3f, base=%.3f", z, start * max(0.0, axis[2]))
         reference, base, heading = self.cancel_vertical_reference
         vz_target = max(-.15, min(.10, .50 * (reference-z)))
-        # This caps ALL positive feedback, including braking a descent.
         correction = min(.08, .30 * (vz_target-vz))
         orientation = self._assisted_attitude(now, heading, AttachmentControlCandidate.SOURCE_NONE)
         target = self._attitude_target(now, orientation, base+correction, apply_handover=False)
@@ -1204,6 +1218,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             "base_vertical_thrust": base, "correction": correction, "final_thrust": target.thrust}
         return target
 
+    # 预发送目标：在任务取得控制权前生成供飞控接收的姿态与推力。
     def _prestream_attitude_target(self, now):
         if self._cancel_vertical_active(now):
             return self._cancel_vertical_target(now)
@@ -1222,11 +1237,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             else ""
         )
         if flight_mode == "OFFBOARD":
-            # FCU target feedback is deliberately ignored in OFFBOARD to avoid
-            # reading our own command back as the ALTCTL takeover source. Keep
-            # publishing the value captured on the ALTCTL -> OFFBOARD edge
-            # until an attachment candidate takes ownership and starts the
-            # configured bumpless ramp.
             thrust = getattr(self, "handover_start_thrust", None)
             if thrust is None:
                 rospy.logerr_throttle(
@@ -1264,8 +1274,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             elif wall.horizontal_equilibrium_valid:
                 orientation=wall.horizontal_equilibrium_attitude
             elif flight_mode != "OFFBOARD":
-                # Waiting in POSCTL: follow its fresh attitude, never replace
-                # the pilot controller's horizontal equilibrium with Euler zero.
                 orientation=self.fcu_attitude_target.orientation
             else:
                 rospy.logerr_throttle(1.,"OFFBOARD prestream inhibited: wall equilibrium unavailable")
@@ -1278,6 +1286,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             apply_handover=False,
         )
 
+    # 推力交接：从接管时的推力逐步过渡到任务要求的推力。
     def _apply_thrust_handover(self, now, desired_thrust):
         if not getattr(self, "match_fcu_thrust_on_handover", False):
             return desired_thrust
@@ -1293,10 +1302,10 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             self.handover_start_thrust = None
             self.handover_started_at = None
             return desired_thrust
-        # Cubic smoothstep has zero slope at both ends.
         blend = fraction * fraction * (3.0 - 2.0 * fraction)
         return start + blend * (desired_thrust - start)
 
+    # 升降速度目标：把期望的竖直速度转换成姿态和推力指令。
     def _vertical_attitude_target(self, now, velocity_z=0.0, source=0, candidate=None):
         if not self._odom_fresh(now) or not math.isfinite(velocity_z):
             return None
@@ -1309,6 +1318,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         orientation = self._assisted_attitude(now, self._level_attitude(), source, candidate)
         return self._attitude_target(now, orientation, thrust)
 
+    # 姿态推力目标：用给定朝向和推力组装要发送的飞控消息。
     def _attitude_target(self, now, quaternion, thrust, apply_handover=True):
         full_range_handover = bool(
             getattr(self, "match_fcu_thrust_on_handover", False)
@@ -1323,12 +1333,10 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             now, quaternion, thrust
         )
         if target is not None and full_range_handover:
-            # MavrosSetpointBuilder enforces the normal behavior cap. Only the
-            # captured handover sample and its ramp may temporarily bypass that
-            # cap so the first OFFBOARD command exactly matches ALTCTL.
             target.thrust = min(1.0, max(0.0, float(thrust)))
         return target
 
+    # 接近阶段限幅：在发出靠墙指令前限制最终姿态目标。
     def _limit_final_approach_target(self, now, target, source, candidate=None):
         status = getattr(self, 'wall_status', None)
         if ((candidate is not None and getattr(candidate, 'incline_active', False))
@@ -1375,6 +1383,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             self.approach_target_publisher.publish(telemetry)
         return target
 
+    # 恢复阶段识别：判断本轮指令是否属于离墙后的恢复动作。
     def _recovery_output_active(self, control):
         return bool(getattr(self, "recovery_attitude_limits_enabled", False)
                     and control is not None
@@ -1385,15 +1394,15 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
                              and control.horizontal_velocity_enabled
                              and control.horizontal_velocity_active)))
 
+    # 恢复倾角上限：根据恢复状态选择允许的最大倾角。
     def _recovery_tilt_limit_deg(self, control):
         from px4_wall_ceiling_control.domain.simple_recovery import MAX_TILT_DEG
         return MAX_TILT_DEG if getattr(control, 'recover_attitude_locked', False) else self.recovery_max_tilt_deg
 
+    # 恢复目标限幅：检查最终要发送的恢复姿态，限制机身倾斜。
     def _limit_final_recovery_target(self, now, target, source, candidate=None):
         if candidate is not None and getattr(candidate, 'incline_active', False):
-            return target  # Incline has its own continuous publication envelope.
-        # Project only the desired axis here. Continuity is applied later from
-        # the last actual publication, never from an unsent projected target.
+            return target
         control = self._wall_control(now, candidate) if source == AttachmentControlCandidate.SOURCE_WALL else None
         flight = getattr(self, "flight_state", None)
         if (not self._recovery_output_active(control) or flight is None
@@ -1406,12 +1415,11 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         target.orientation = Quaternion(x=q[0], y=q[1], z=q[2], w=q[3])
         cap = self.recovery_final_thrust_cap
         if getattr(control, "recovery_support_valid", False):
-            # This per-maneuver allowance follows verified vertical support;
-            # it does not change hover thrust or the global hard maximum.
             cap = min(self.max_thrust, float(control.recovery_thrust_limit))
         target.thrust = min(target.thrust, cap, self.max_thrust)
         return target
 
+    # 恢复目标预览：发布当前恢复目标，供其他节点检查和记录。
     def _publish_recovery_preview(self, now, target, candidate):
         if not self._recovery_output_active(candidate):
             return
@@ -1423,6 +1431,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         self.recovery_target_publisher.publish(preview)
         self.recovery_horizontal_publisher.publish(Float32(data=target.thrust*math.hypot(axis[0], axis[1])))
 
+    # 实际输出记录：记下刚发出的目标、来源和时间，供下次平滑衔接。
     def _remember_publication(self, target, source, published_at):
         orientation = getattr(target, "orientation", None)
         if orientation is None:
@@ -1440,22 +1449,19 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             self.approach_previous_target, self.approach_previous_at = q, published_at
         self.recovery_previous_target, self.recovery_previous_at = q, published_at
 
+    # 贴墙输出起点：选择有效的姿态和推力，作为本轮输出调整的基准。
     def _wall_publication_seed(self, now):
         previous = getattr(self, "last_published_control", None)
         if (previous is not None and previous[3] in (AttachmentControlCandidate.SOURCE_NONE,
                                                     AttachmentControlCandidate.SOURCE_WALL)
                 and is_fresh(previous[2], max(.50, self.odom_timeout_s), now)):
             return previous
-        # A fresh measured attitude plus a fresh FCU thrust command is the
-        # only fallback. Never seed from a nominal hover/pressure guess.
         echo = getattr(self, "wall_continuity_fcu_snapshot", None)
         flight = getattr(self, "flight_state", None)
         if echo is not None and flight is not None and flight.mode.upper() == "OFFBOARD":
             fcu, fcu_received = echo
-            timeout = .35  # Match the departure controller's echo continuation window.
+            timeout = .35
         else:
-            # At the initial OFFBOARD edge, a still-fresh pilot-mode sample is
-            # also valid; it remains the original handover value, not an echo.
             fcu = getattr(self, "fcu_attitude_target", None)
             fcu_received = getattr(self, "fcu_attitude_target_at", None)
             timeout = getattr(self, "fcu_target_timeout_s", .20)
@@ -1472,6 +1478,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         return (quaternion_normalize((q.x, q.y, q.z, q.w)), thrust, now,
                 AttachmentControlCandidate.SOURCE_NONE)
 
+    # 贴墙输出限幅：按动作阶段约束即将发出的姿态和推力变化。
     def _limit_wall_publication(self, now, target, candidate):
         if getattr(candidate, 'incline_active', False):
             return self._limit_incline_publication(now, target, candidate)
@@ -1487,8 +1494,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         previous = self._wall_publication_seed(now)
         if previous is None:
             if abort:
-                # Lack of continuity history must not suppress a validated
-                # emergency level command. Hard output bounds still apply.
                 target.thrust = max(self.min_thrust, min(self.max_thrust, target.thrust))
                 self.wall_publication_slew = {"seed_available": False, "abort_level_immediate": True}
                 return target
@@ -1509,17 +1514,12 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         if phase in (WallPerchStatus.STATE_RECOVER, WallPerchStatus.STATE_EXIT):
             prev_axis, _ = axis_yaw(q_previous)
             if math.acos(max(-1., min(1., prev_axis[2]))) > math.radians(self._recovery_tilt_limit_deg(candidate)) + 1e-6:
-                # Normal RECOVER is admitted only after both measured and sent
-                # axes have settled in the cone. A phase error cannot project
-                # an actually published large tilt instantaneously to 5 deg.
                 self.wall_candidate_rejection = "recovery_entry_published_axis_outside_cone"
                 return None
             q, _ = limit_recovery_attitude(q, q_previous, dt,
                 math.radians(self._recovery_tilt_limit_deg(candidate)), math.radians(self.recovery_tilt_slew_deg_s),
                 math.radians(self.recovery_yaw_slew_deg_s))
         elif abort:
-            # ABORT is also a long-lived near-level recovery state. Ordinary
-            # velocity feedback must not inherit the emergency leveling bypass.
             max_tilt = math.radians(self.recovery_max_tilt_deg)
             prev_axis, _ = axis_yaw(q_previous)
             measured = self.odom.pose.pose.orientation if self._odom_fresh(now) else None
@@ -1533,8 +1533,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             if near_level:
                 q = bounded_q
             else:
-                # Large/unknown measured attitude or a large actual output axis:
-                # preserve immediate safe-axis recovery; yaw is never leveling.
                 q = attitude_from_axis_yaw(axis_yaw(q)[0], axis_yaw(bounded_q)[1])
                 abort_level_immediate = True
         elif not abort:
@@ -1543,8 +1541,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             angle_step = rate * dt
             if requested_angle > angle_step and requested_angle > 1e-9:
                 q = quaternion_slerp(q_previous, q, angle_step/requested_angle)
-        # Emergency ABORT keeps immediate safe leveling. Its thrust still
-        # follows actual support; loss of a soft allowance cannot cause a step.
         slew_rate = (getattr(self, "wall_return_thrust_slew_per_s", .50) if returning
                      else getattr(self, "wall_maneuver_thrust_slew_per_s", .50))
         thrust_step = slew_rate * dt
@@ -1564,6 +1560,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         }
         return target
 
+    # 斜面输出设置：取得斜面动作专用的输出参数。
     def _incline_output_settings(self):
         settings = getattr(self, 'incline_output_settings', None)
         if settings is None:
@@ -1571,20 +1568,19 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             self.incline_output_settings = settings
         return settings
 
+    # 斜面输出限幅：按斜面接近、翻转和恢复的要求限制最终目标。
     def _limit_incline_publication(self, now, target, candidate):
         self.wall_publication_slew = None
         settings = self._incline_output_settings()
         if settings.error(self.max_thrust):
             return None
         if candidate.control_phase == WallPerchStatus.STATE_SLOW_APPROACH:
-            # Wall approach already has the shared final attitude envelope.
-            # Flip search slew must never throttle its height-control output.
             target.thrust = max(self.min_thrust, min(self.max_thrust, settings.flip_thrust_max, target.thrust))
             return target
         previous = self._wall_publication_seed(now)
         if previous is None:
             self.wall_candidate_rejection = 'incline_continuity_seed_unavailable'
-            return None  # No emergency instantaneous leveling bypass.
+            return None
         seed, thrust, stamp, _source = previous
         dt = min(.05, max(0., (now-stamp).to_sec()))
         q = tuple(getattr(target.orientation, key) for key in 'xyzw')
@@ -1597,18 +1593,13 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         distance = quaternion_angle(seed, q)
         if distance > 1e-9:
             q = quaternion_slerp(seed, q, min(1., math.radians(rate)*dt/distance))
-        # Search pressure and anti-descent support have separate envelopes.
-        # Only the incline flip phase receives the vertical-support slew.
         slew = (settings.return_thrust_slew_per_s if returning else
                 settings.flip_support_slew_per_s
                 if candidate.control_phase == WallPerchStatus.STATE_FLIP_TO_WALL
                 else settings.flip_thrust_ramp_per_s)
-        # Keep the slower release bound at the final publisher, including
-        # delayed output echoes. ABORT retains its existing handover envelope.
         fall_slew = (settings.return_thrust_drop_slew_per_s
             if returning and candidate.control_phase != WallPerchStatus.STATE_ABORT else slew)
         value = max(thrust-fall_slew*dt, min(thrust+slew*dt, target.thrust))
-        # A newly configured cap cannot silently step down an old live output.
         if thrust > settings.flip_thrust_max + 1e-6:
             self.wall_candidate_rejection = 'incline_seed_thrust_outside_cap'
             return None
@@ -1616,6 +1607,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         target.thrust = max(self.min_thrust, min(self.max_thrust, settings.flip_thrust_max, value))
         return target
 
+    # 吸顶发送前检查：核对候选记录和当前反馈，给出无法发送的原因。
     def _ceiling_publication_problem(self, snapshot, now):
         if not kill_clear(self, now):
             return "kill_active_or_stale"
@@ -1649,6 +1641,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             return "ceiling_candidate_kind_changed"
         return ""
 
+    # 候选指令发布：将选中的指令转为飞控目标，完成对应检查后发出。
     def _publish_candidate(self, now, candidate, ceiling_snapshot=None):
         wall = candidate.source == AttachmentControlCandidate.SOURCE_WALL
         ceiling_motion = not wall and getattr(self, "ceiling_motion_enabled", False)
@@ -1664,8 +1657,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
                 return self.OUTPUT_NONE
         if wall:
             snapshot = getattr(self, "wall_candidate_snapshot", None)
-            # Candidate admission and use are both checked; a fresh receipt can
-            # never make an old source command fresh again.
             if (snapshot is None or candidate is not snapshot[0]
                     or not self._wall_fresh(now) or not candidate.valid
                     or candidate.maneuver_id != getattr(self, "wall_maneuver_id", None)):
@@ -1702,25 +1693,16 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
                 follow_hold_yaw=candidate.control_phase == CeilingAttachmentStatus.STATE_SURFACE_HOLD)
             target.orientation = Quaternion(*q)
         if wall:
-            # The previous seed is stamped at actual publication, not at the
-            # start of its timer. Use the current time at the matching boundary:
-            # otherwise processing time is subtracted from every slew interval,
-            # making configured thrust/rate limits slower as CPU work increases.
-            # The limiter retains its 50 ms cap; final freshness is checked below.
             target = self._limit_wall_publication(rospy.Time.now(), target, candidate)
             if target is None:
                 return self.OUTPUT_NONE
         if wall:
-            # Recheck immediately before publication: expensive callbacks must
-            # not turn an initially fresh command into a stale outgoing command.
             published_at = rospy.Time.now()
             if (self._wall_candidate_problem(candidate, published_at)
                     or not is_fresh(snapshot[1], self.wall_candidate_timeout_s, published_at)
                     or candidate.maneuver_id != getattr(self, "wall_maneuver_id", None)):
                 self.wall_candidate_rejection = "candidate_expired_before_publication"
                 return self.OUTPUT_NONE
-            # MAVROS header remains the transport publication time. The original
-            # generation time is retained separately with the same sequence.
             target.header.stamp = published_at
             command_diagnostic = {
                 "maneuver_id": candidate.maneuver_id,
@@ -1741,7 +1723,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
                 "thrust": target.thrust,
             }
         if ceiling_motion:
-            # Serialize candidate replacement with the final context check and publication.
             with self.ceiling_candidate_lock:
                 published_at = rospy.Time.now()
                 self.ceiling_publish_rejection = self._ceiling_publication_problem(ceiling_snapshot, published_at)
@@ -1761,6 +1742,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
             self._publish_recovery_preview(published_at, target, candidate)
         return self.OUTPUT_ATTITUDE_THRUST
 
+    # 吸顶遥控反馈：把最终姿态目标中的遥控修正反馈给吸顶控制。
     def _publish_ceiling_rc_feedback(self, candidate, target):
         publisher = getattr(self, 'ceiling_rc_feedback_publisher', None)
         if publisher is None or not candidate.phase_valid:
@@ -1780,13 +1762,13 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
                 else [stick_fraction(self.rc_channels, index, self.rc_pwm_low, self.rc_pwm_center,
                     self.rc_pwm_high, self.rc_deadzone, reverse) for index, reverse in (
                         (self.rc_roll_channel_index, self.rc_roll_reverse), (self.rc_pitch_channel_index, self.rc_pitch_reverse))])
-            # An RC callback may replace the channel frame after _rc_ready.
             feedback.input_valid = all(value is not None for value in fractions)
             feedback.stick_active = feedback.input_valid and any(abs(value) > 0. for value in fractions)
         feedback.roll_trim_rad = self.rc_roll_rad if enabled and not candidate.ceiling_rc_assist_blocked else 0.
         feedback.pitch_trim_rad = self.rc_pitch_rad if enabled and not candidate.ceiling_rc_assist_blocked else 0.
         publisher.publish(feedback)
 
+    # 输出健康状态：发布当前输出方式、各项检查结果和停发原因。
     def _publish_output_health(self, now, output_mode, reason, checks):
         publisher = getattr(self, "output_health_publisher", None)
         if publisher is None:
@@ -1795,7 +1777,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         previous = getattr(self, "output_health_last_at", None)
         if key == getattr(self, "output_health_last_key", None) and previous is not None and (now-previous).to_sec() < .1:
             return
-        # Report the exact evaluated gates plus a separate post-decision snapshot.
         sampled_at = rospy.Time.now()
         ages = {}
         for name in ("prestream_at", "odom_at", "flight_state_at", "rc_at", "fcu_attitude_target_at", "kill_status_at"):
@@ -1810,6 +1791,7 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         publisher.publish(String(data=json.dumps(data, ensure_ascii=False, allow_nan=False)))
         self.output_health_last_key, self.output_health_last_at = key, now
 
+    # 定时输出：处理遥控接管或控制权仲裁，再按检查结果预发送、发布任务目标或暂停输出。
     def _on_timer(self, _event):
         now = rospy.Time.now()
         if self._tick_rc_takeover(now):
@@ -1851,7 +1833,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
                     else:
                         reason = "handover_thrust_or_equilibrium_missing_stale_or_invalid"
         elif self.output_enabled and self.owner != self.OWNER_NONE:
-            # _flight_ready includes the independent emergency stop guard.
             checks.update({"flight_ready": self._flight_ready(now), "odom_fresh": self._odom_fresh(now)})
             if not checks["flight_ready"]:
                 reason = "owned_flight_not_ready"
