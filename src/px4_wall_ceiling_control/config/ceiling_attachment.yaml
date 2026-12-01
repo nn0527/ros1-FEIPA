@@ -1,13 +1,7 @@
-# 接触式吸顶决策参数
-# 单位约定：距离=m，时间=s，速度=m/s，角度=deg，推力=0~1归一化值。
-# 当前数值是台架测试初值，不是可直接用于真机的最终参数。
-
+# 吸顶决策节点参数，涵盖接近、触顶、保持、脱离和恢复交回。
+# 距离用 m、时间用 s、速度用 m/s、角度用度，推力为 0–1 归一化值。
 ceiling_attachment_decision_node:
-  # ===========================================================================
-  # 1. ROS接口
-  # 台架测试使用 /mock_mavros/local_position/odom；连接飞控后再改成
-  # /mavros/local_position/odom。
-  # ===========================================================================
+  # ROS 接口。统一 launch 会将里程计切到 /mavros/local_position/odom。
   range_topic: /sensor/ceiling/range
   odom_topic: /mock_mavros/local_position/odom
   state_topic: /mavros/state
@@ -15,100 +9,69 @@ ceiling_attachment_decision_node:
   detach_topic: /ceiling_attachment/detach
   status_topic: /ceiling_attachment/status
   control_candidate_topic: /ceiling_attachment/control_candidate
+  mechanism_candidate_topic: /attachment/mechanism_candidate
+  mechanism_status_topic: /attachment/mechanism_status
+
+  # 输入新鲜度与飞控准入。滤波系数越小，顶距越平滑、延迟越大；飞控状态超时由统一 launch 的 flight_state_timeout_s 覆盖。
   publish_rate_hz: 50.0
-
-  # ===========================================================================
-  # 2. 机械结构与距离标定（最先修改）
-  # contact_distance_m：机构刚接触天花板时，雷达实际读数 d0。
-  # target_compression_m：期望压缩量；目标顶距=d0-target_compression_m。
-  # wall_contact_distance_m：顶部原始测距进入接触确认阶段的门限。
-  # lost_contact_margin_m：贴顶时顶距大于 d0+该值，判定接触丢失并脱离。
-  # 必须满足：0 < target_compression_m < contact_distance_m
-  # ===========================================================================
-  contact_distance_m: 0.10
-  target_compression_m: 0.02
-  lost_contact_margin_m: 0.08
-
-  # ===========================================================================
-  # 3. 传感器滤波与输入超时
-  # 一阶低通：filtered += alpha * (raw-filtered)。alpha越小越平滑但延迟越大。
-  # L1普通连续测量约5~8Hz，当前0.60s允许短暂丢帧；真机应按实测频率调整。
-  # ===========================================================================
   range_filter_alpha: 0.20
   range_timeout_s: 0.60
   odom_timeout_s: 0.50
-  # nav_msgs/Odometry.twist is expressed in child_frame_id by convention.
   odom_twist_in_child_frame: true
   state_timeout_s: 1.50
   operator_timeout_s: 0.50
   require_armed: true
   require_offboard: true
-
-  # ===========================================================================
-  # 4. 进入条件与姿态保护
-  # ===========================================================================
   max_roll_deg: 15.0
   max_pitch_deg: 15.0
 
-  # ===========================================================================
-  # 5. 靠近阶段
-  # 进入 APPROACH 后先等待 approach_settle_time_s，再按距离比例/制动界限上升。
-  # 超过接近总时间预算未接触则 ABORT，由模式管理器交回 POSCTL。
-  # 接近用下视测距估算；顶部雷达实测触发 HOLD，保持只用实测顶距。
-  # ===========================================================================
+  # 接近阶段。接管时用顶部测距和下视光流锁定基准，之后按估算顶距调节上升速度。
+  # 接近预算以 approach_timeout_s 为下限并按初始顶距扩展，再受最大时长和上升行程约束；控制台将接近等待设为 0 秒。
+  approach_flow_min_m: 0.02
+  approach_flow_max_m: 6.0
+  approach_flow_sync_s: 0.25
   approach_settle_time_s: 0.50
   approach_speed_mps: 0.15
+  approach_distance_kp: 0.50
   approach_timeout_s: 12.0
+  approach_max_duration_s: 300.0
+  approach_max_ascent_m: 40.0
+  approach_range_loss_timeout_s: 2.0
+  vertical_target_acceleration_mps2: 0.15
 
-  # ===========================================================================
-  # 6. 接触确认与稳定判定
-  # 单帧有效顶部雷达实测 <= wall_contact_distance_m，且控制状态安全时进入 HOLD。
-  # ===========================================================================
+  # 触顶标定与接触确认。目标顶距为接触标定读数减去期望压缩量；原始顶距、竖直速度和持续时间用于判定接触。
+  # 控制台将接触标定读数和期望压缩量覆盖为 0.056 m 和 0.006 m。
+  contact_distance_m: 0.10
+  target_compression_m: 0.02
+  lost_contact_margin_m: 0.08
   wall_contact_distance_m: 0.067
+  contact_settled_speed_mps: 0.10
   attach_control_time_s: 0.50
-  # 接触后若距离仍未进入稳定区间，最多尝试该时长，然后受控脱离。
   attach_control_timeout_s: 5.00
   stable_tolerance_m: 0.02
   stable_time_s: 0.50
 
-  # ===========================================================================
-  # 7. 接触/贴顶推力候选
-  # 接触推力继承接管时的支撑推力；按 attach_thrust_ramp_per_s 在
-  # [保持推力, attach_max_thrust] 之间调整。
-  # 保持推力 = surface_hold_thrust；所有推力最终仍受 max_thrust 限制。
-  # ===========================================================================
-  # 2026-10-13 根据机载日志复核，用户指定悬停基值 0.49；仍需悬停验证。
-  # HOLD超过该时长仍未开始DETACH，进入ABORT并请求PX4 AUTO.LAND；
-  # 0 表示不限时（控制台入口）。
-  hold_timeout_s: 5.0
+  # 接触推力与保持。hover_thrust 由统一 launch 传入；max_thrust 是吸顶决策上限，常规最终输出还受 mux 上限约束。
+  # 保持超时请求降落；控制台将超时设为 0 并要求显式脱离。
   hover_thrust: 0.49
   attach_thrust_ramp_per_s: 0.02
   attach_max_thrust: 0.60
   surface_hold_thrust: 0.60
   max_thrust: 0.90
+  hold_timeout_s: 5.0
 
-  # ===========================================================================
-  # 8. 脱离阶段
-  # 以进入 DETACH 时的融合高度/气压为基准，下降 detach_drop_m 后进入恢复。
-  # detach_timeout_s 防止始终达不到下降量而卡在 DETACH。
-  # ===========================================================================
-  detach_min_thrust: 0.30
-  detach_timeout_s: 5.0
-  recovery_hover_time_s: 2.0
-
-  # 真实机构驱动必须对相同 sequence 回复 acknowledged+released。
-  mechanism_candidate_topic: /attachment/mechanism_candidate
-  mechanism_status_topic: /attachment/mechanism_status
+  # 机构释放。启用回执时按相同序号确认已释放；终端和控制台入口都关闭回执要求。
   require_mechanism_ack: true
   mechanism_timeout_s: 1.0
 
-  # POSCTL capture and free-flight stabilization (ENU). Limits are initial values.
+  # 故障处理。保留 EKF 姿态、加速度和遥测检查；磁创新比异常在当前配置下只告警。
   abort_land_on_fault: true
   ekf_abort_guard_enabled: true
-  # Keep EKF attitude/acceleration and telemetry checks; magnetic ratio is warning-only.
   ekf_mag_ratio_abort_enabled: false
   motion_control_enabled: true
-  # 脱离/恢复阶段直接采用朝下光流模组激光测距投影高度（平地参考），并对短时阶跃毛刺做保持滤波。
+
+  # 脱离与垂直控制。下视光流投影测距做高度参考，速度反馈取融合里程计；支持融合高度配置和测距毛刺处理。
+  # 下降达到目标减容差且速度稳定后进入恢复；超速制动阈值应高于正常下降速度。控制台将脱离超时从 5 秒覆盖为 20 秒。
   detach_flow_height_enabled: true
   detach_flow_height_jump_m: 0.25
   detach_flow_glitch_hold_s: 1.50
@@ -116,21 +79,36 @@ ceiling_attachment_decision_node:
   detach_height_velocity_enabled: true
   detach_drop_m: 0.40
   detach_max_drop_m: 1.50
-  # 下降量达到 detach_drop_m-容差（0.40-0.05=0.35m）且竖直速度稳定后进入恢复（单侧判据，不因过冲回爬）。
   detach_height_tolerance_m: 0.05
   detach_height_hold_s: 0.30
   detach_settled_speed_mps: 0.05
-  contact_settled_speed_mps: 0.10
+  detach_down_speed_mps: 0.15
+  detach_brake_speed_mps: 0.22
+  detach_min_down_speed_mps: 0.05
+  vertical_speed_kp: 0.3
   detach_velocity_ki: 0.10
   detach_integral_limit: 0.12
+  detach_min_thrust: 0.30
   detach_thrust_transition_s: 0.30
   detach_thrust_handover_slew_per_s: 0.20
-  odom_vertical_jump_m: 0.25
-  rc_manual_coordination_enabled: true
-  rc_manual_position_weight: 0.25
-  rc_manual_blend_s: 0.50
-  rc_manual_feedback_timeout_s: 0.20
-  rc_manual_zero_deg: 0.05
+  detach_timeout_s: 5.0
+  contact_release_distance_m: 0.06
+  contact_release_hold_s: 0.2
+
+  # 恢复与交回。高度控制和交回使用各自的容差，交回还要求速度、姿态和连续稳定。
+  # 控制台将 recovery_hover_time_s 从 2.0 秒覆盖为 0.50 秒。
+  recovery_hover_time_s: 2.0
+  recovery_height_kp: 0.5
+  recovery_height_tolerance_m: 0.10
+  recovery_handover_height_tolerance_m: 0.15
+  recovery_vertical_speed_mps: 0.20
+  recovery_horizontal_speed_mps: 0.20
+  recovery_max_tilt_deg: 12.0
+  recovery_max_rate_deg_s: 25.0
+  recovery_stable_time_s: 0.4
+  recovery_timeout_s: 4.0
+
+  # 水平位置与速度控制。位置环给出目标速度，速度 PI 输出水平加速度；漂移告警、暂停、恢复分别设阈值。
   horizontal_position_deadband_m: 0.1
   horizontal_position_kp: 0.3
   horizontal_max_speed_mps: 0.2
@@ -142,6 +120,8 @@ ceiling_attachment_decision_node:
   horizontal_drift_warn_m: 0.3
   horizontal_drift_pause_m: 2.0
   horizontal_drift_resume_m: 1.5
+
+  # 姿态限幅与实测保护。自由飞行和接触使用不同的倾角包络；实测倾角或角速度超限后按确认、恢复窗口处理。
   attitude_max_tilt_deg: 10.0
   contact_max_tilt_deg: 5.0
   yaw_max_offset_deg: 12.0
@@ -153,6 +133,8 @@ ceiling_attachment_decision_node:
   actual_body_rate_resume_deg_s: 20.0
   motion_limit_confirm_s: 0.2
   motion_resume_hold_s: 0.5
+
+  # 反馈校验与接管采样。设定光流、估计器和 FCU 目标的有效期，以及平衡采样窗口、样本间隔和姿态离散度。
   motion_feedback_timeout_s: 2.0
   motion_pause_timeout_s: 8.0
   motion_flow_timeout_s: 0.6
@@ -163,40 +145,16 @@ ceiling_attachment_decision_node:
   motion_equilibrium_window_s: 0.3
   motion_equilibrium_speed_mps: 0.3
   motion_fcu_target_timeout_s: 0.55
-  # Log replay: target frames ~0.23s apart, occasional gaps near 0.50s.
   motion_equilibrium_max_gap_s: 0.55
   motion_equilibrium_max_spread_deg: 3.0
   motion_capture_timeout_s: 2.0
-  vertical_speed_kp: 0.3
-  # 脱离目标下降速度与超速制动阈值：制动阈值须高于正常下降速度，避免正常下降误触发急刹振荡。
-  detach_down_speed_mps: 0.15
-  # ENU竖直速度小于-0.22m/s时按超速量连续托底制动，不硬清零目标速度且冻结竖直积分。
-  detach_brake_speed_mps: 0.22
-  vertical_target_acceleration_mps2: 0.15
-  detach_min_down_speed_mps: 0.05
-  recovery_height_kp: 0.5
-  # RECOVERY高度控制：目标高度±10cm内制动竖直速度并保持XY。
-  recovery_height_tolerance_m: 0.10
-  # 交回判定：允许目标高度±15cm，仍需满足速度、姿态及连续稳定条件。
-  recovery_handover_height_tolerance_m: 0.15
-  recovery_vertical_speed_mps: 0.20
-  recovery_horizontal_speed_mps: 0.20
-  recovery_max_tilt_deg: 12.0
-  recovery_max_rate_deg_s: 25.0
-  recovery_stable_time_s: 0.4
-  recovery_timeout_s: 4.0
-  # 脱离阶段按原始顶距连续确认（或测距失效时按下降量兜底）后，由5°接触包络放宽至10°自由飞行包络并开放水平积分。
-  contact_release_distance_m: 0.06
-  contact_release_hold_s: 0.2
+  odom_vertical_jump_m: 0.25
   odom_position_jump_m: 0.75
   odom_yaw_jump_deg: 20.0
 
-  # 顶距来源：进入 CEILING_ARMED 时锁定顶部基准与朝下光流距离，
-  # 接近用“基准 − 光流升高量”估算；进入 HOLD 后仅使用顶部雷达实测。
-  approach_flow_min_m: 0.02
-  approach_flow_max_m: 6.0
-  approach_flow_sync_s: 0.25
-  approach_distance_kp: 0.50
-  approach_max_duration_s: 300.0
-  approach_max_ascent_m: 40.0
-  approach_range_loss_timeout_s: 2.0
+  # 遥控协调。人工修正时降低位置回拉权重并暂停积分，回中后按混合时间恢复。
+  rc_manual_coordination_enabled: true
+  rc_manual_position_weight: 0.25
+  rc_manual_blend_s: 0.50
+  rc_manual_feedback_timeout_s: 0.20
+  rc_manual_zero_deg: 0.05

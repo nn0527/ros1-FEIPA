@@ -1,5 +1,4 @@
-# No mission/waypoint/geofence/rallypoint synchronization in the attachment console.
-# This only disables MAVROS clients; it does not disable PX4 internal geofencing.
+# 控制台 MAVROS 插件筛选，由 wall_console_mavros.launch 加载。黑名单禁用相关 MAVROS 客户端，PX4 内部地理围栏仍由飞控配置控制。
 plugin_blacklist:
 - safety_area
 - image_pub

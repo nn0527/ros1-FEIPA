@@ -1,12 +1,13 @@
-# Physical range sensors and the mode-independent two-channel manager.
+# 顶部和前向 L1 雷达采用同一组串口、解码和量程设置；启动文件分别传入各设备的串口、原始话题和坐标帧。
 ceiling_lidar_node:
   serial_port: "/dev/serial/by-path/wall-top"
   range_topic: /sensor/ceiling/raw
   frame_id: ceiling_lidar_link
+
+  # 串口与数据有效性。两路使用 L1 ASCII，关闭节点时保留设备测量；量程是软件过滤边界。
   baudrate: 38400
   input_format: l1_ascii
   startup_command: iACM
-  # Closing the ROS node only stops receiving; leave the powered L1 measuring.
   halt_on_shutdown: false
   serial_timeout_s: 0.2
   data_timeout_s: 0.60
@@ -36,5 +37,7 @@ sensor_range_manager_node:
   ceiling_output_topic: /sensor/ceiling/range
   front_output_topic: /sensor/front/range
   health_topic: /sensor/health
+
+  # 双路测距转发和健康心跳。受约束台架入口将输入有效期覆盖为 1.2 秒。
   input_timeout_s: 0.60
   health_publish_rate_hz: 10.0

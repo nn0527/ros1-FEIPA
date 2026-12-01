@@ -1,83 +1,122 @@
 <launch>
-  <arg name="rc_wall_toggle_enabled" default="true" />
-  <arg name="rc_wall_channel_index" default="11" />
-  <arg name="rc_ch9_up_is_high" default="false" />
-  <!-- ALTCTL entry: wall uses calibrated roll/yaw; ceiling uses roll/pitch. No auto takeoff. -->
-  <arg name="ceiling_serial_port" default="/dev/ttyUSB1" />
-  <arg name="front_serial_port" default="/dev/ttyUSB2" />
+  <!-- 网页操作台的实飞入口。外层参数可在 roslaunch 时覆盖。 -->
+  <!-- 实飞与台架配置。悬停推力和翻转前的右滚角可在启动时覆盖。 -->
   <arg name="hover_thrust" default="0.49" />
   <arg name="preflip_right_roll_deg" default="1.7" />
   <arg name="restrained_bench" default="false" />
+
+  <!-- 顶部和前向测距仪的串口，按实际接线配置。 -->
+  <arg name="ceiling_serial_port" default="/dev/ttyUSB1" />
+  <arg name="front_serial_port" default="/dev/ttyUSB2" />
+
+  <!-- 遥控任务选择和触发。通道索引从 0 开始，11 对应 CH12。 -->
+  <arg name="rc_wall_toggle_enabled" default="true" />
+  <arg name="rc_wall_channel_index" default="11" />
+  <arg name="rc_ch9_up_is_high" default="false" />
+
+  <!-- 侧吸传感器融合，以及恢复融合时使用的倾角阈值。 -->
+  <arg name="wall_sensor_fusion_enabled" default="true" />
+  <arg name="wall_sensor_fusion_restore_tilt_deg" default="80.0" />
+
+  <!-- 侧吸脱离时的测距高度控制。几何参数留空时沿用底层配置。 -->
   <arg name="detach_range_height_enabled" default="true" />
   <arg name="detach_range_entry_tilt_deg" default="" />
   <arg name="detach_range_operating_tilt_deg" default="" />
   <arg name="detach_range_min_distance_m" default="" />
   <arg name="detach_range_max_distance_m" default="" />
   <arg name="detach_range_geometry_confirmed" default="" />
-  <arg name="wall_sensor_fusion_enabled" default="true" />
-  <arg name="wall_sensor_fusion_restore_tilt_deg" default="80.0" />
+
+  <!-- 启动底层节点。name 是底层参数名，$(arg ...) 读取外层参数，固定值是本入口的预设。 -->
   <include file="$(find px4_wall_ceiling_control)/launch/system/attachment_system_mavros.launch">
-    <arg name="test_log_alias_directory" value="/root/ceiling_test" />
-    <arg name="ceiling_serial_port" value="$(arg ceiling_serial_port)" />
-    <arg name="front_serial_port" value="$(arg front_serial_port)" />
-    <arg name="rc_wall_toggle_enabled" value="$(arg rc_wall_toggle_enabled)" />
-    <arg name="rc_wall_channel_index" value="$(arg rc_wall_channel_index)" />
-    <arg name="rc_ch9_up_is_high" value="$(arg rc_ch9_up_is_high)" />
-    <arg name="kill_guard_enabled" value="true" />
+    <!-- 开启实飞模式管理、飞控设定值输出和急停保护。起飞由飞手操作。 -->
     <arg name="flight_mode_enabled" value="true" />
-    <arg name="wall_enabled" value="true" />
-    <arg name="wall_sensor_fusion_enabled" value="$(arg wall_sensor_fusion_enabled)" />
-    <arg name="wall_sensor_fusion_restore_tilt_deg" value="$(arg wall_sensor_fusion_restore_tilt_deg)" />
-    <arg name="wall_manual_approach" value="false" />
-    <arg name="wall_auto_approach" value="true" />
-    <arg name="wall_flip_thrust_follow_tilt" value="true" />
-    <arg name="match_fcu_thrust_on_handover" value="true" />
-    <arg name="thrust_handover_ramp_s" value="1.0" />
-    <!-- Measured FCU target stream is 4 Hz despite the requested 10 Hz. -->
-    <arg name="fcu_target_timeout_s" value="0.35" />
-    <arg name="ceiling_enabled" value="true" />
     <arg name="output_enabled" value="true" />
+    <arg name="kill_guard_enabled" value="true" />
+
+    <!-- 启用吸顶和侧吸，关闭机构输出及确认要求，侧吸保持阶段不按计时自动脱离。 -->
+    <arg name="ceiling_enabled" value="true" />
+    <arg name="wall_enabled" value="true" />
     <arg name="mechanism_output_enabled" value="false" />
     <arg name="require_mechanism_ack" value="false" />
     <arg name="wall_hold_time_s" value="0.0" />
+
+    <!-- 转发两路测距仪串口，设置试验日志别名目录。 -->
+    <arg name="ceiling_serial_port" value="$(arg ceiling_serial_port)" />
+    <arg name="front_serial_port" value="$(arg front_serial_port)" />
+    <arg name="test_log_alias_directory" value="/root/ceiling_test" />
+
+    <!-- 转发遥控触发设置。侧吸启用横滚和偏航辅助，吸顶启用横滚和俯仰辅助。 -->
+    <arg name="rc_wall_toggle_enabled" value="$(arg rc_wall_toggle_enabled)" />
+    <arg name="rc_wall_channel_index" value="$(arg rc_wall_channel_index)" />
+    <arg name="rc_ch9_up_is_high" value="$(arg rc_ch9_up_is_high)" />
     <arg name="rc_assist_enabled" value="true" />
     <arg name="rc_roll_yaw_enabled" value="true" />
     <arg name="rc_ceiling_roll_pitch_enabled" value="true" />
+    <arg name="require_rc_center" value="false" />
+
+    <!-- 侧吸自动接近、翻转时的推力补偿，以及翻转前和恢复阶段的姿态设置。 -->
+    <arg name="wall_manual_approach" value="false" />
+    <arg name="wall_auto_approach" value="true" />
+    <arg name="wall_flip_thrust_follow_tilt" value="true" />
     <arg name="preflip_right_roll_deg" value="$(arg preflip_right_roll_deg)" />
     <arg name="recovery_attitude_limits_enabled" value="true" />
-    <arg name="require_rc_center" value="false" />
-    <arg name="hover_thrust" value="$(arg hover_thrust)" />
+
+    <!-- 侧吸传感器融合与台架条件。受约束台架关闭最低高度检查，并等待测距数据。 -->
+    <arg name="wall_sensor_fusion_enabled" value="$(arg wall_sensor_fusion_enabled)" />
+    <arg name="wall_sensor_fusion_restore_tilt_deg" value="$(arg wall_sensor_fusion_restore_tilt_deg)" />
     <arg name="wall_require_min_altitude" value="$(eval not arg('restrained_bench'))" />
     <arg name="wall_bench_wait_for_ranges" value="$(arg restrained_bench)" />
+
+    <!-- 悬停推力与飞控推力交接。请求 10 Hz 时实测飞控目标流为 4 Hz，超时设为 0.35 s。 -->
+    <arg name="hover_thrust" value="$(arg hover_thrust)" />
+    <arg name="match_fcu_thrust_on_handover" value="true" />
+    <arg name="thrust_handover_ramp_s" value="1.0" />
+    <arg name="fcu_target_timeout_s" value="0.35" />
   </include>
+
+  <!-- 在加载底层配置后，覆盖本入口使用的节点参数。 -->
+  <!-- 侧吸入口使用 POSCTL，前向传感器初始不屏蔽。 -->
+  <param name="/attachment/front_sensor_masked" value="false" />
+  <param name="/flight_mode_manager_node/wall_pilot_mode" value="POSCTL" />
+
+  <!-- 侧吸自动接近的水平速度，以及翻转时的竖直推力支撑和变化率。 -->
+  <param name="/wall_perch_decision_node/horizontal_velocity_enabled" value="true" />
+  <param name="/wall_perch_decision_node/horizontal_approach_speed_mps" value="0.10" />
+  <param name="/wall_perch_decision_node/flip_vertical_support_enabled" value="true" />
+  <param name="/wall_perch_decision_node/flip_support_fade_start_deg" value="20.0" />
+  <param name="/wall_perch_decision_node/flip_support_fade_end_deg" value="60.0" />
+  <param name="/wall_perch_decision_node/flip_thrust_slew_per_s" value="0.50" />
+
+  <!-- 侧吸脱离时的测距高度控制。受约束台架禁用此功能，几何参数仅在非空时覆盖。 -->
   <param name="/wall_perch_decision_node/detach_range_height_enabled" value="$(eval arg('detach_range_height_enabled') and not arg('restrained_bench'))" />
   <param if="$(eval arg('detach_range_entry_tilt_deg') != '')" name="/wall_perch_decision_node/detach_range_entry_tilt_deg" value="$(arg detach_range_entry_tilt_deg)" />
   <param if="$(eval arg('detach_range_operating_tilt_deg') != '')" name="/wall_perch_decision_node/detach_range_operating_tilt_deg" value="$(arg detach_range_operating_tilt_deg)" />
   <param if="$(eval arg('detach_range_min_distance_m') != '')" name="/wall_perch_decision_node/detach_range_min_distance_m" value="$(arg detach_range_min_distance_m)" />
   <param if="$(eval arg('detach_range_max_distance_m') != '')" name="/wall_perch_decision_node/detach_range_max_distance_m" value="$(arg detach_range_max_distance_m)" />
   <param if="$(eval arg('detach_range_geometry_confirmed') != '')" name="/wall_perch_decision_node/detach_range_geometry_confirmed" value="$(arg detach_range_geometry_confirmed)" />
-  <param name="/attachment/front_sensor_masked" value="false" />
-  <param name="/flight_mode_manager_node/wall_pilot_mode" value="POSCTL" />
-  <param name="/wall_perch_decision_node/flip_vertical_support_enabled" value="true" />
-  <param name="/wall_perch_decision_node/flip_support_fade_start_deg" value="20.0" />
-  <param name="/wall_perch_decision_node/flip_support_fade_end_deg" value="60.0" />
-  <param name="/wall_perch_decision_node/flip_thrust_slew_per_s" value="0.50" />
-  <param name="/wall_perch_decision_node/horizontal_velocity_enabled" value="true" />
-  <param name="/wall_perch_decision_node/horizontal_approach_speed_mps" value="0.10" />
+
+  <!-- 吸顶接管前的距离门槛，以及保护状态未确认时的告警策略。 -->
+  <param name="/flight_mode_manager_node/ceiling_distance_gate_enabled" value="true" />
+  <param name="/flight_mode_manager_node/ceiling_failsafe_unverified_warning_only" value="true" />
+
+  <!-- 吸顶接近、接触和保持。保持阶段等显式脱离指令。 -->
+  <param name="/ceiling_attachment_decision_node/approach_settle_time_s" value="0.0" />
+  <param name="/ceiling_attachment_decision_node/approach_timeout_s" value="12.0" />
+  <param name="/ceiling_attachment_decision_node/contact_distance_m" value="0.056" />
+  <param name="/ceiling_attachment_decision_node/wall_contact_distance_m" value="0.067" />
+  <param name="/ceiling_attachment_decision_node/target_compression_m" value="0.006" />
+  <param name="/ceiling_attachment_decision_node/contact_settled_speed_mps" value="0.10" />
+  <param name="/ceiling_attachment_decision_node/surface_hold_thrust" value="0.60" />
+  <param name="/ceiling_attachment_decision_node/hold_timeout_s" value="0.0" />
+  <param name="/ceiling_attachment_decision_node/hold_require_explicit_detach" value="true" />
+
+  <!-- 离顶后的测高来源，以及高度恢复后的飞控模式交接。 -->
   <param name="/ceiling_attachment_decision_node/detach_flow_height_enabled" value="true" />
   <param name="/ceiling_attachment_decision_node/detach_fused_height_enabled" value="true" />
   <param name="/ceiling_attachment_decision_node/detach_baro_height_enabled" value="false" />
   <param name="/flight_mode_manager_node/ceiling_height_handover_enabled" value="true" />
-  <param name="/flight_mode_manager_node/ceiling_failsafe_unverified_warning_only" value="true" />
-  <param name="/flight_mode_manager_node/ceiling_distance_gate_enabled" value="true" />
-  <param name="/ceiling_attachment_decision_node/hold_timeout_s" value="0.0" />
-  <param name="/ceiling_attachment_decision_node/hold_require_explicit_detach" value="true" />
-  <param name="/ceiling_attachment_decision_node/wall_contact_distance_m" value="0.067" />
-  <param name="/ceiling_attachment_decision_node/surface_hold_thrust" value="0.60" />
-  <param name="/ceiling_attachment_decision_node/approach_settle_time_s" value="0.0" />
-  <param name="/ceiling_attachment_decision_node/approach_timeout_s" value="12.0" />
-  <param name="/ceiling_attachment_decision_node/contact_distance_m" value="0.056" />
-  <param name="/ceiling_attachment_decision_node/target_compression_m" value="0.006" />
+
+  <!-- 离顶下降、推力过渡、稳定判定和恢复悬停。 -->
   <param name="/ceiling_attachment_decision_node/detach_drop_m" value="0.40" />
   <param name="/ceiling_attachment_decision_node/detach_height_velocity_enabled" value="true" />
   <param name="/ceiling_attachment_decision_node/detach_thrust_transition_s" value="0.30" />
@@ -86,7 +125,6 @@
   <param name="/ceiling_attachment_decision_node/detach_height_tolerance_m" value="0.05" />
   <param name="/ceiling_attachment_decision_node/detach_height_hold_s" value="0.30" />
   <param name="/ceiling_attachment_decision_node/detach_settled_speed_mps" value="0.05" />
-  <param name="/ceiling_attachment_decision_node/contact_settled_speed_mps" value="0.10" />
   <param name="/ceiling_attachment_decision_node/detach_timeout_s" value="20.0" />
   <param name="/ceiling_attachment_decision_node/recovery_hover_time_s" value="0.50" />
 </launch>

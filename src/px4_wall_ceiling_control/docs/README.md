@@ -25,12 +25,35 @@
 
 ## 运行入口
 
-| 入口 | 用途 | 特点 |
-|---|---|---|
-| `launch/system/attachment_terminal_flight.launch` | 终端/CH12 实飞 | `flight_enabled` 默认 `false`；吸顶 `POSCTL`、侧吸 `ALTCTL` |
-| `launch/system/wall_console_flight.launch` | 网页测试台启动 | 两行为均 `POSCTL`；启用测距离墙、水平速度环、融合切换 |
-| `launch/system/attachment_system_mavros.launch` | 被上面两者包含 | 统一链路与参数；单独使用时不切模式 |
-| `launch/sensors/lidar_dual.launch` | 仅传感器 | 无飞控输出 |
+[lidar_dual.launch](../launch/sensors/lidar_dual.launch)：启动顶部和前方测距仪，读取并校验距离，用于单独调试传感器。
+
+[wall_console_mavros.launch](../launch/system/wall_console_mavros.launch)：启动 MAVROS，建立 ROS 与 PX4 飞控之间的通信。
+
+[attachment_system_mavros.launch](../launch/system/attachment_system_mavros.launch)：启动测距、任务控制和日志等底层节点，供两个飞行入口调用。
+
+[attachment_terminal_flight.launch](../launch/system/attachment_terminal_flight.launch)：通过终端命令或 CH12 操作吸顶、侧吸和脱离，默认观察，开启实飞开关后允许控制飞控。
+
+[wall_console_flight.launch](../launch/system/wall_console_flight.launch)：提供网页测试台使用的吸顶、侧吸和脱离配置，启动时开启飞控控制功能。
+
+## 自动化测试
+
+[`test/`](../test/) 用于在修改代码后做自动化回归。测试通过模拟传感器、飞控和操作输入，检查三种模式的状态切换、控制输出与安全保护。测试脚本由测试命令执行，网页测试台日常运行时无需加载。
+
+- 吸顶测试覆盖接近、触顶保持、脱离、恢复和控制权交回。见 [`test_ceiling.py`](../test/test_ceiling.py)。
+- 侧吸测试覆盖接近、翻转、压墙、脱离回平和恢复，也负责三种模式共用的安全检查及日志回放。见 [`test_wall.py`](../test/test_wall.py)。
+- 斜面测试覆盖准入、慢速翻转、接触保持、脱离和恢复。见 [`test_incline.py`](../test/test_incline.py)。
+- 历史日志样本用于离线复现脱离制动、推力交接等场景，集中存放在 [`test/replay_logs/`](../test/replay_logs/)。
+
+在已构建并加载环境的 ROS Noetic 工作空间中，
+通过 `catkin_make run_tests_px4_wall_ceiling_control` 运行三组 Python 测试，
+再用 `catkin_test_results` 查看结果。
+MAVROS 地面恢复页面的前端检查通过 Node.js 单独运行。见 [`test_mavros_ground_recovery.cjs`](../test/test_mavros_ground_recovery.cjs)。
+
+## 系统配置
+
+[ceiling_wall_console.service](../config/systemd/ceiling_wall_console.service)：配置网页测试台的后台服务，安装并启用后自动启动，异常退出时自动重启。
+
+[99-wall-robot-fixed-serial-names.rules](../config/udev/99-wall-robot-fixed-serial-names.rules)：按固定 USB 插口给飞控、前方和顶部测距仪设置串口名称，避免插拔或重启后串口编号变化导致连错设备。
 
 ## 安全边界（所有文档通用）
 

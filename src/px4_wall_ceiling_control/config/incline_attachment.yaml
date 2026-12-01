@@ -1,52 +1,52 @@
-# Independent incline profile, executed by wall_perch_decision_node on the
-# existing wall transport. No second MAVROS setpoint publisher is started.
+# 斜面独立配置，由侧吸决策节点执行并复用统一 MAVROS 输出。接近控制的参数和状态独立。
 incline_attachment:
+  # 模式启用、最低准入高度与斜面估计。摩擦系数为 0 时关闭防滑可行性检查，启用前需标定。
   enabled: true
   min_entry_height_m: 0.10
-  # Fixed conservative friction must be calibrated; zero disables feasibility checks.
   friction_coefficient: 0.0
   contact_pitch_bias_deg: 0.0
   normal_margin_ratio: 0.05
   estimate_min_travel_m: 0.08
   estimate_max_residual_m: 0.005
-  # User-selected cap: equal to the wall profile total thrust cap (0.85).
-  # Must exceed the captured approach thrust and not exceed the global mux cap.
+
+  # 翻转总推力上限、前距准入和慢速接近。翻转推力上限应覆盖接管推力，并受 mux 总上限约束。
+  # 前距阈值用于准入和接近；翻转后顶部近距确认按下方窗口与接触规则执行。
   flip_thrust_max: 0.85
-  # Maximum front distance for both entry and active approach.
   front_ready_distance_m: 1.80
   front_ready_hold_s: 0.40
   flip_trigger_distance_m: 0.18
-  # One new valid frame below 7cm confirms HOLD after the gated still-pitch check.
   top_contact_distance_m: 0.070
   horizontal_approach_speed_mps: 0.10
   approach_timeout_s: 20.0
+
+  # 慢速翻转规划与故障判定。俯仰误差即时中止，横滚与高度偏差按确认窗口处理。
+  # flip_max_tracking_error_deg 为兼容字段，慢速翻转使用专项保护阈值。
   flip_max_tilt_deg: 65.0
   flip_pitch_rate_deg_s: 10.0
   flip_pitch_accel_deg_s2: 10.0
-  # Legacy compatibility only; full-attitude error does not gate SLOW_FLIP.
   flip_max_tracking_error_deg: 10.0
-  # Flip and frozen-target wait: pitch aborts immediately; roll/height use confirmation.
   flip_abort_roll_error_deg: 10.0
   flip_abort_pitch_error_deg: 13.0
   flip_abort_height_drop_m: 0.30
   flip_abort_confirm_s: 0.20
   flip_duration_timeout_s: 8.0
-  # Check the recent window only when published-target pitch error exceeds 8deg.
-  # Freeze that target if still; one new top frame below 7cm then confirms HOLD.
+
+  # 接触搜索停止条件。目标俯仰偏差超过阈值后检查实际俯仰稳定窗口，冻结已发布目标等待新鲜近距。
   flip_still_window_s: 0.50
   flip_still_pitch_span_deg: 1.0
   flip_still_min_pitch_error_deg: 8.0
+
+  # 翻转期间的高度支撑与增推。接管推力提供前馈，入口增推与 PD 修正共用限幅。
   flip_thrust_ramp_per_s: 0.03
-  # Continue takeover support in SLOW_FLIP, including when angle search pauses.
-  # Bounded normalized-thrust entry feedforward + PD/tilt correction; no integral.
   flip_support_height_kp: 0.30
   flip_support_velocity_kp: 0.30
   flip_support_correction_max: 0.08
   flip_support_slew_per_s: 0.20
-  # Front range <=18cm latches the entry; collective rises with angular search.
-  # Boost and PD share the above 0.08 correction budget, not separate allowances.
   flip_entry_boost: 0.04
   flip_entry_boost_rise_s: 0.40
+
+  # 接触确认与保持。当前路径在俯仰窗口满足后用单帧顶部近距确认；旧连续确认参数留作兼容。
+  # HOLD 跟随绕机体 Z 轴的实测转动，用该轴相对锁定方向的偏差检查姿态。
   top_contact_hold_s: 0.20
   contact_settle_timeout_s: 6.0
   contact_attitude_tolerance_deg: 10.0
@@ -54,40 +54,36 @@ incline_attachment:
   hold_entry_blend_s: 0.50
   hold_contact_loss_margin_m: 0.015
   hold_contact_loss_hold_s: 0.30
+
+  # 脱离回平与末端制动。跟踪误差限制继续扩大目标偏差；实测偏航另有独立中止阈值。
+  # 此处回平完成阈值与共享的 RECOVER 准入及 POSCTL 交回判据分开。
   detach_max_rate_deg_s: 30.0
   detach_max_accel_deg_s2: 30.0
-  # Full-attitude return tracking limit; only block further error growth.
-  # Independently abort RETURN on measured yaw drift >10deg relative to
-  # the measured yaw captured once when the detach command is received.
   detach_max_tracking_error_deg: 11.0
   detach_duration_timeout_s: 10.0
   detach_brake_target_deg: 13.0
   detach_brake_decel_deg_s2: 30.0
   detach_brake_delay_s: 0.15
   detach_brake_margin_deg: 5.0
-  # Command a zero braking goal at tilt <=7deg and body rate <=10deg/s.
-  # Shared wall contract: enter at tilt<10deg and nonnegative pitch after
-  # trajectory completion; hand over at <=10deg, <=20deg/s for 0.5s.
   detach_recovered_tilt_deg: 7.0
   detach_recovered_rate_deg_s: 10.0
   detach_recovered_hold_s: 0.30
-  # Seed from actual HOLD collective. During return/recovery, keep total
-  # collective >= captured POSCTL hover baseline; requested support also
-  # compensates measured tilt (hover/cos(tilt)). No timed release stage.
-  # Pilot controls descent after the existing POSCTL handover.
+
+  # 回平与恢复推力。起点取实际 HOLD 推力，保留捕获的悬停基准并按实测倾角补偿。
   return_thrust_slew_per_s: 0.20
   return_thrust_drop_slew_per_s: 0.05
-  # Legacy recovery tuning retained for configuration compatibility; captured
-  # recovery uses simple_recovery constants and independent manager readiness.
+
+  # 恢复兼容参数。当前捕获式恢复使用共享稳定条件及模式管理器交回判据。
   recovery_hold_s: 1.0
   recover_timeout_s: 15.0
   recovery_max_speed_mps: 0.20
   recovery_max_height_error_m: 0.10
   height_kp: 0.30
   velocity_kp: 0.30
-  # Independent copy of the side-wall approach behavior. These parameters and
-  # controller histories belong to incline mode; wall parameters are unchanged.
+
+  # 独立接近环，按水平速度、垂直支撑、反馈有效性和遥控修正分组。
   approach:
+    # 水平速度 PI、加速度限幅与接管平衡采样。
     velocity_kp: 1.5
     velocity_ki: 0.30
     integral_limit_mps2: 0.20
@@ -95,12 +91,16 @@ incline_attachment:
     target_acceleration_mps2: 0.10
     equilibrium_window_s: 0.50
     equilibrium_speed_mps: 0.20
+
+    # 高度偏差到竖直速度/推力的转换与限幅。
     height_to_speed_kp: 0.50
     vertical_velocity_kp: 0.30
     max_up_speed_mps: 0.10
     max_down_speed_mps: 0.15
     positive_compensation_max: 0.08
     max_thrust: 0.60
+
+    # 接近安全阈值、反馈新鲜度及目标姿态限幅。
     max_down_velocity_mps: 0.80
     max_rate_rps: 3.0
     source_timeout_s: 0.35
@@ -108,6 +108,8 @@ incline_attachment:
     max_tilt_deg: 10.0
     tilt_slew_deg_s: 10.0
     yaw_slew_deg_s: 20.0
+
+    # 斜面接近阶段的遥控横滚/偏航修正。
     rc_assist_enabled: true
     rc_roll_deg: 10.0
     rc_yaw_deg: 15.0

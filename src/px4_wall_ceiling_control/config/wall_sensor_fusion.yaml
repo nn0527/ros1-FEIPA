@@ -1,15 +1,18 @@
-# Parameter acknowledgements describe configuration, not actual EKF fusion.
+# 侧吸阶段光流与对地测距的 EKF 参数切换。原值和待恢复状态保存在本次进程内；参数确认仅代表配置回读。
 wall_sensor_fusion_manager_node:
+  # 启用与恢复时机由统一 launch 传入。控制台默认启用，实测倾角降到恢复阈值后恢复原值并等待应用缓冲。
   enabled: false
-  # Initial bench-calibration value: aim for actual fusion before measured 10 deg.
   restore_tilt_deg: 80.0
   application_settle_s: 1.2
+
+  # 姿态、行为状态和飞控状态的新鲜度，以及可接受的未来时间戳偏差。
   odom_timeout_s: 0.30
   status_timeout_s: 0.60
   state_timeout_s: 1.50
   future_tolerance_s: 0.10
+
+  # 按参数名请求和确认，分别设置流程时限、单次应答、重试次数及退避。
   request_timeout_s: 5.0
-  # Fresh named PARAM_VALUE exchanges; never force-pull the full parameter table.
   parameter_reply_timeout_s: 0.60
   parameter_reply_retries: 2
   retry_initial_s: 1.0
@@ -19,6 +22,3 @@ wall_sensor_fusion_manager_node:
   state_topic: /mavros/state
   wall_status_topic: /wall_perch/status
   status_topic: /wall_perch/sensor_fusion_status
-  # Original values and restore intent live only in memory for the current run.
-  # No durable restore journal is read or written; no restart recovery.
-  # Optional vehicle_id identifies the FCU and its process lock.

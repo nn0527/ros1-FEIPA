@@ -80,6 +80,8 @@ catkin_make run_tests_px4_wall_ceiling_control
 catkin_test_results
 ```
 
+The three Python suites under `test/` cover ceiling attachment, wall perch and incline attachment. The wall suite also runs shared flight-safety tests once. Historical samples are stored in `test/replay_logs/`.
+
 ## Launch entry points
 
 | Purpose | Launch file | Real MAVROS output |

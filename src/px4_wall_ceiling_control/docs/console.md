@@ -7,7 +7,7 @@
 - 启动入口：`scripts/operator/ceiling_wall_console.py`
 - HTTP/会话/连接/模拟：`src/px4_wall_ceiling_control/ceiling_wall_console/`
 - 系统服务：`config/systemd/ceiling_wall_console.service`
-- 测试：`test/test_ceiling_wall_console.py`、`test/ceiling_wall_console/*.cjs`
+- 测试：`test/test_ceiling.py`
 
 ## 1. 本机离线预览
 
@@ -97,7 +97,7 @@ python3 -B /home/pi/ros_ws/src/px4_wall_ceiling_control/scripts/operator/ceiling
 | 启动入口 | `scripts/operator/ceiling_wall_console.py` |
 | HTTP、会话、连接与模拟 | `src/px4_wall_ceiling_control/ceiling_wall_console/` |
 | 用户服务 | `config/systemd/ceiling_wall_console.service` |
-| HTTP 与离线回归 | `test/test_ceiling_wall_console.py`、`test/ceiling_wall_console/*.cjs` |
+| HTTP 与离线回归 | `test/test_ceiling.py` |
 
 修改 HTML/CSS/JS 后刷新页面即可；修改 Python 后重启本地预览。代码在 Mac/Windows
 可直接运行，不需要安装 ROS 或连接树莓派。
@@ -105,11 +105,7 @@ python3 -B /home/pi/ros_ws/src/px4_wall_ceiling_control/scripts/operator/ceiling
 ## 7. 验证
 
 ```sh
-python3 -B -m unittest discover -s src/px4_wall_ceiling_control/test -p test_ceiling_wall_console.py -v
-node src/px4_wall_ceiling_control/test/ceiling_wall_console/test_ui.cjs
-node src/px4_wall_ceiling_control/test/ceiling_wall_console/test_wall_ui.cjs
-node src/px4_wall_ceiling_control/test/ceiling_wall_console/test_range_ui.cjs
-node src/px4_wall_ceiling_control/test/ceiling_wall_console/test_connect.cjs
+python3 -B src/px4_wall_ceiling_control/test/test_ceiling.py --console-only -v
 ```
 
 修改 ROS 工作区程序后仍须在树莓派容器内编译（命令见 [terminal](terminal.md) 第 9 节）。

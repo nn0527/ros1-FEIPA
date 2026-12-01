@@ -1,5 +1,5 @@
 <launch>
-  <!-- Two physical L1 sensors -> validation/distribution -> consumers. -->
+ 
   <arg name="ceiling_serial_port"
        default="/dev/serial/by-path/wall-top" />
   <arg name="front_serial_port"
