@@ -37,8 +37,6 @@
 
   <!--顶吸配置-->
   <arg name="ceiling_enabled" default="false" />
-  <arg name="require_mechanism_ack" default="true" />
-  <arg name  ="mechanism_output_enabled" default="false" />
   
   <!--侧吸配置-->
   <arg name="wall_enabled" default="false" />
@@ -157,7 +155,6 @@
         type="ceiling_attachment_decision_node.py"
         name="ceiling_attachment_decision_node" output="$(arg node_output)">
     <param name="odom_topic" value="/mavros/local_position/odom" />
-    <param name="require_mechanism_ack" value="$(arg require_mechanism_ack)" />
     <param name="hover_thrust" value="$(arg hover_thrust)" />
     <param name="state_timeout_s" value="$(arg flight_state_timeout_s)" />
   </node>
@@ -230,12 +227,5 @@
     <param name="fcu_target_timeout_s" value="$(arg fcu_target_timeout_s)" />
     <param name="thrust_handover_ramp_s"
            value="$(arg thrust_handover_ramp_s)" />
-  </node>
-  <!-- 启动脱离指令输出节点 -->
-  <node pkg="px4_wall_ceiling_control"
-        type="attachment_mechanism_output_node.py"
-        name="attachment_mechanism_output_node" output="$(arg node_output)">
-    <param name="output_enabled" value="$(arg mechanism_output_enabled)" />
-    <param name="require_ceiling_owner" value="true" />
   </node>
 </launch>

@@ -24,12 +24,6 @@ flowchart LR
     GATE --> MUX
     MAVROS --> MUX
     MUX -->|唯一飞控输出| MAVROS
-
-    CD --> MC[mechanism candidate]
-    MC --> MG[attachment_mechanism_output_node]
-    MUX -->|owner| MG
-    MG --> MD[physical mechanism driver]
-    MD -->|sequence ACK| CD
 ```
 
 当前生产方向是接触式吸顶与侧吸统一链路。旧的通用
@@ -46,7 +40,6 @@ FSM/controller/setpoint-mux 链路已从本包移除，仅保留在 git 历史�
 | Operator input | `scripts/operator` | CH8 mode selection plus CH12 start/detach, terminal and web requests |
 | Decisions | `scripts/decisions` | Own ceiling/wall state machines and produce bounded candidates |
 | Flight output | `scripts/outputs` | Lock one owner, validate freshness/state/odom and publish MAVROS setpoints |
-| Mechanism output | `scripts/outputs` | Gate physical commands by owner and matching sequence acknowledgement |
 
 ## 3. Topic contract
 
@@ -62,11 +55,8 @@ FSM/controller/setpoint-mux 链路已从本包移除，仅保留在 git 历史�
 | `/wall_perch/status` | `WallPerchStatus` | wall decision | diagnostics |
 | `/ceiling_attachment/control_candidate` | `AttachmentControlCandidate` | ceiling decision | output mux |
 | `/wall_perch/control_candidate` | `AttachmentControlCandidate` | wall decision | output mux |
-| `/attachment/output_owner` | `std_msgs/UInt8` | output mux | mechanism gate, diagnostics |
+| `/attachment/output_owner` | `std_msgs/UInt8` | output mux | decisions, diagnostics |
 | `/attachment/output_mode` | `std_msgs/UInt8` | output mux | diagnostics |
-| `/attachment/mechanism_candidate` | `AttachmentMechanismCommand` | ceiling decision | mechanism gate |
-| `/attachment/mechanism_command` | `AttachmentMechanismCommand` | mechanism gate | physical driver |
-| `/attachment/mechanism_status` | `AttachmentMechanismStatus` | physical/mock driver | ceiling decision |
 | `/mavros/rc/in` | `mavros_msgs/RCIn` | MAVROS | output mux, mode manager when enabled |
 | `/mavros/setpoint_raw/attitude` | `mavros_msgs/AttitudeTarget` | output mux | MAVROS/PX4 |
 | `/attachment/rc_input_age_ms` | `std_msgs/Float32` | output mux | diagnostics |
@@ -86,8 +76,7 @@ Deprecated aliases such as `/sensor/wall/range`, `/sensor/wall/top_range` and
    receive time; stale data is never treated as a new sample.
 5. `candidate_valid=false` stops new setpoint publication while the current
    decision retains responsibility for completing its recovery path.
-6. Flight output and physical mechanism output have independent, default-off
-   master enables.
+6. Flight output is controlled by a default-off master enable.
 7. This package never arms PX4. The terminal flight entry requests OFFBOARD
    after a verified neutral setpoint prestream, and requests ALTCTL only after
    controlled detach and recovery complete.

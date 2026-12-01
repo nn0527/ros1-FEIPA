@@ -73,18 +73,6 @@ attachment_output_mux_node:
   fcu_target_timeout_s: 0.20
   thrust_handover_ramp_s: 1.0
 
-attachment_mechanism_output_node:
-  candidate_topic: /attachment/mechanism_candidate
-  command_topic: /attachment/mechanism_command
-  owner_topic: /attachment/output_owner
-
-  # 吸顶机构输出独立授权。统一 launch 用 mechanism_output_enabled 控制总开关，转发要求候选和吸顶 owner 心跳都有效。
-  output_enabled: false
-  require_ceiling_owner: true
-  candidate_timeout_s: 0.20
-  owner_timeout_s: 0.30
-  publish_rate_hz: 20.0
-
 flight_mode_manager_node:
   # 手动与自动侧吸共用接管前等待上限（秒），超时取消本次请求。
   manual_wall_wait_timeout_s: 60.0

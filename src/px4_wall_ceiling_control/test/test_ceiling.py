@@ -53,7 +53,7 @@ def _ceiling_approach_timeout_cases():
             params = {'~motion_control_enabled': True,
                       '~approach_settle_time_s': 0.,
                       '~approach_timeout_s': 12.,
-                      '~require_mechanism_ack': False, '~detach_baro_height_enabled': True}
+                      '~detach_baro_height_enabled': True}
             with mock.patch.object(rospy, 'get_param', side_effect=lambda k,d=None:params.get(k,d)), \
                  mock.patch.object(rospy, 'Publisher'), mock.patch.object(rospy, 'Subscriber'), mock.patch.object(rospy, 'Timer'):
                 self.decision = CeilingDecision()
@@ -781,7 +781,7 @@ def _ceiling_console_flow_cases():
         def setUp(self):
             self.clock = 10.0
             self.time = mock.patch.object(rospy.Time, "now", side_effect=lambda: rospy.Time.from_sec(self.clock));self.time.start();self.addCleanup(self.time.stop)
-            overrides={"~motion_control_enabled":True,"~wall_contact_distance_m":.056,"~surface_hold_thrust":.5,"~hover_thrust":.45,"~detach_drop_m":.2,"~require_mechanism_ack":False,"~detach_timeout_s":10.}
+            overrides={"~motion_control_enabled":True,"~wall_contact_distance_m":.056,"~surface_hold_thrust":.5,"~hover_thrust":.45,"~detach_drop_m":.2,"~detach_timeout_s":10.}
             with mock.patch.object(rospy,"get_param",side_effect=lambda k,d=None:overrides.get(k,d)),mock.patch.object(rospy,"Publisher"),mock.patch.object(rospy,"Subscriber"),mock.patch.object(rospy,"Timer"):
                 self.n=CeilingDecision()
             self.n.motion_ready=True
@@ -2164,7 +2164,7 @@ def _ceiling_hold_abort_cases():
     from mavros_msgs.msg import State
     from std_msgs.msg import Bool
     from px4_wall_ceiling_control.msg import (
-        CeilingAttachmentStatus as S, OperatorCommand as Op, AttachmentMechanismCommand as M,
+        CeilingAttachmentStatus as S, OperatorCommand as Op,
     )
     motion_fixtures = _ceiling_motion_cases()
     from test_wall import _flight_handover_cases
@@ -2186,10 +2186,9 @@ def _ceiling_hold_abort_cases():
         def expire(self):
             return self.fx.feed(dt=5.001, distance=.055)
 
-        def test_strict_five_second_boundary_and_release_request(self):
+        def test_strict_five_second_boundary_and_landing_request(self):
             status = self.fx.feed(dt=5., distance=.055)
             self.assertEqual(status.state, S.STATE_SURFACE_HOLD)
-            seq = self.n.mechanism_sequence
             status = self.fx.feed(dt=.001, distance=.055)
             self.assertEqual(status.state, S.STATE_ABORT)
             self.assertTrue(status.hold_timed_out)
@@ -2197,10 +2196,7 @@ def _ceiling_hold_abort_cases():
             self.assertTrue(status.abort_maneuver_id)
             self.assertTrue(status.keep_ownership)
             self.assertTrue(status.candidate_valid)
-            self.assertTrue(status.mechanism_release_requested)
             self.assertAlmostEqual(-status.thrust_body_z_normalized, .55)
-            self.assertEqual(self.n.mechanism_sequence, seq+1)
-            self.assertEqual(self.n.mechanism_candidate_publisher.publish.call_args.args[0].action, M.ACTION_RELEASE)
             self.assertEqual(self.n.motion_controller.horizontal.integral, (0., 0.))
 
         def test_normal_detach_accepted_on_deadline_tick_has_priority(self):
@@ -2271,15 +2267,11 @@ def _ceiling_hold_abort_cases():
             # correction and POSCTL acknowledgment, rather than the HOLD landing path.
             self.fx.clock = self.n.previous_update_at.to_sec()
             self.n._enter_state(S.STATE_ABORT, rospy.Time.now(), 'ordinary feedback fault')
-            sequence = self.n.mechanism_sequence
             for _ in range(5):
                 status = self.fx.feed(x=.20, distance=.6)
             self.assertEqual(status.state_name, 'ABORT')
             self.assertFalse(status.abort_land_requested)
-            self.assertFalse(status.mechanism_release_requested)
             self.assertEqual(status.abort_maneuver_id, '')
-            self.assertEqual(self.n.mechanism_sequence, sequence)
-            self.assertEqual(self.n.mechanism_candidate_publisher.publish.call_args.args[0].action, M.ACTION_NONE)
             self.assertTrue(status.keep_ownership)
             self.assertGreater(-status.thrust_body_z_normalized, .52)
             self.assertNotEqual(self.n.motion_controller.horizontal.acceleration, (0., 0.), (self.n.motion_ready, self.n.motion_fatal, self.n.motion_controller.xy, self.n.motion_controller.horizontal.target, self.n.motion_reason))
@@ -2745,7 +2737,7 @@ def _ceiling_motion_cases():
             patch = mock.patch.object(rospy.Time, 'now', side_effect=lambda: rospy.Time.from_sec(self.clock))
             patch.start(); self.addCleanup(patch.stop)
             params = {'~motion_control_enabled': True,
-                '~detach_baro_height_enabled': True, '~require_mechanism_ack': False,
+                '~detach_baro_height_enabled': True,
                 '~approach_settle_time_s': 0.,
                 '~contact_distance_m': .056, '~target_compression_m': .006,
                 '~surface_hold_thrust': .55, '~detach_drop_m': .50,
@@ -2757,7 +2749,6 @@ def _ceiling_motion_cases():
                 self.n = CeilingDecision()
             self.n.status_publisher=mock.Mock()
             self.n.control_candidate_publisher=mock.Mock()
-            self.n.mechanism_candidate_publisher=mock.Mock()
             self.reference_pressure = 101325.
             self.mode = 'POSCTL'
             self.n._on_operator(OperatorCommand(mode=OperatorCommand.MODE_CEILING, enable_control=True))
@@ -3787,8 +3778,6 @@ def _ceiling_rc_coordination_cases():
             self.assertFalse(released.ceiling_contact_envelope)
             self.assertEqual(mux._rc_limits(mux_now, C.SOURCE_CEILING, released),
                              (math.radians(mux.rc_free_max_angle_deg),)*2)
-            self.n._mechanism_release_confirmed = lambda now: False
-            self.assertTrue(self.n._build_control_candidate(status).ceiling_rc_assist_blocked)
 
         def test_abort_blocks_trim_and_retains_existing_fault_support(self):
             self.n._enter_state(S.STATE_ABORT, rospy.Time.now(), 'test abort')

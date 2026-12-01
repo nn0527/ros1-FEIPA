@@ -20,8 +20,6 @@ from px4_wall_ceiling_control.domain.sample_hold import held_samples, record_hol
 from px4_wall_ceiling_control.freshness import clamp, is_fresh, is_fresh_source, is_valid_range
 from px4_wall_ceiling_control.msg import (
     AttachmentControlCandidate,
-    AttachmentMechanismCommand,
-    AttachmentMechanismStatus,
     CeilingAttachmentStatus,
     OperatorCommand,
     SensorHealth,
@@ -118,12 +116,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             0.05,
             self.hover_thrust,
         )
-        self.require_mechanism_ack = bool(
-            rospy.get_param("~require_mechanism_ack", True)
-        )
-        self.mechanism_timeout_s = float(
-            rospy.get_param("~mechanism_timeout_s", 1.0)
-        )
 
         self.wall_contact_distance_m = float(rospy.get_param("~wall_contact_distance_m", 0.067))
         self.surface_hold_thrust = float(rospy.get_param("~surface_hold_thrust", 0.50))
@@ -197,9 +189,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         self.rearm_required = False
         self.approach_timed_out = False
         self.q_hover = Quaternion(w=1.0)
-        self.mechanism_sequence = 0
-        self.mechanism_status = None
-        self.mechanism_status_received_at = None
+        self.abort_sequence = 0
         self.stable_detected_at = None
         self.stable_last_sample_at = None
         self.target_distance_m = self._compressed_target_distance()
@@ -262,13 +252,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             AttachmentControlCandidate,
             queue_size=10,
         )
-        self.mechanism_candidate_publisher = rospy.Publisher(
-            rospy.get_param(
-                "~mechanism_candidate_topic", "/attachment/mechanism_candidate"
-            ),
-            AttachmentMechanismCommand,
-            queue_size=10,
-        )
         rospy.Subscriber(range_topic, Range, self._on_range, queue_size=10)
         rospy.Subscriber(rospy.get_param("~baro_topic", "/mavros/imu/static_pressure"),
                          FluidPressure, self._on_pressure, queue_size=10)
@@ -284,14 +267,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         )
         rospy.Subscriber(detach_topic, Bool, self._on_detach, queue_size=10)
         rospy.Subscriber("/sensor/health", SensorHealth, self._on_sensor_health, queue_size=1)
-        rospy.Subscriber(
-            rospy.get_param(
-                "~mechanism_status_topic", "/attachment/mechanism_status"
-            ),
-            AttachmentMechanismStatus,
-            self._on_mechanism_status,
-            queue_size=10,
-        )
         self.timer = rospy.Timer(
             rospy.Duration(1.0 / max(publish_rate_hz, 2.0)), self._on_timer
         )
@@ -508,11 +483,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
                     return
             self.detach_requested = True
 
-    @locked_ceiling_callback
-    def _on_mechanism_status(self, message):
-        self.mechanism_status = message
-        self.mechanism_status_received_at = rospy.Time.now()
-
     @staticmethod
     def _roll_pitch_from_quaternion(quaternion):
         roll, pitch, _yaw = euler_from_quaternion(
@@ -560,22 +530,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             return False
         return True
 
-    def _mechanism_release_confirmed(self, now):
-        if not self.require_mechanism_ack:
-            return True
-        status = self.mechanism_status
-        return bool(
-            is_fresh(
-                self.mechanism_status_received_at, self.mechanism_timeout_s, now
-            )
-            and status is not None
-            and status.source == AttachmentMechanismCommand.SOURCE_CEILING
-            and status.sequence == self.mechanism_sequence
-            and status.acknowledged
-            and status.released
-            and not status.fault
-        )
-
     def _enter_state(self, new_state, now, reason):
         if self.state == new_state:
             self.last_reason = reason
@@ -622,8 +576,8 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         if new_state == CeilingAttachmentStatus.STATE_ABORT and self._landing_abort():
             self.rearm_required = True
             self.detach_requested = False
-            self.mechanism_sequence += 1
-            self.abort_maneuver_id = 'ceiling-abort-%d-%d' % (now.to_nsec(), self.mechanism_sequence)
+            self.abort_sequence += 1
+            self.abort_maneuver_id = 'ceiling-abort-%d-%d' % (now.to_nsec(), self.abort_sequence)
         if new_state in (CeilingAttachmentStatus.STATE_NORMAL_FLIGHT, CeilingAttachmentStatus.STATE_CEILING_ARMED):
             self.approach_timed_out = False
         if new_state == CeilingAttachmentStatus.STATE_SURFACE_HOLD and self._height_handover_enabled():
@@ -687,7 +641,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         elif new_state == CeilingAttachmentStatus.STATE_DETACH:
             self.detach_requested = False
             self.target_distance_m = self._compressed_target_distance()
-            self.mechanism_sequence += 1
             self.detach_failed = False
         elif new_state == CeilingAttachmentStatus.STATE_ATTACH_CONTROL:
             self.attach_thrust_command = self.attach_entry_thrust
@@ -1181,19 +1134,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
                 self.fault_count += 1
                 self._enter_state(CeilingAttachmentStatus.STATE_ABORT, now,
                     'detach descent boundary exceeded: drop > %.2fm' % self.detach_max_drop_m)
-            elif (
-                self.require_mechanism_ack
-                and not self._mechanism_release_confirmed(now)
-                and self._state_age_s(now) >= self.mechanism_timeout_s
-            ):
-                self.detach_failed = True
-                self.fault_count += 1
-                self._enter_state(
-                    CeilingAttachmentStatus.STATE_ABORT,
-                    now,
-                    "attachment mechanism release timeout",
-                )
-            elif self._mechanism_release_confirmed(now) and self._detach_height_ready(now):
+            elif self._detach_height_ready(now):
                 self._enter_state(
                     CeilingAttachmentStatus.STATE_RECOVERY_HOVER,
                     now,
@@ -1255,25 +1196,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             return -self.hover_thrust
         thrust = self.hover_thrust + self.detach_velocity_kp*(target_vz-vz)
         return -clamp(thrust, self.detach_min_thrust, min(self.max_thrust, self.hover_thrust+0.08))
-
-    def _publish_mechanism_candidate(self, now):
-        command = AttachmentMechanismCommand()
-        command.header.stamp = now
-        command.source = AttachmentMechanismCommand.SOURCE_CEILING
-        command.sequence = self.mechanism_sequence
-        if self.state == CeilingAttachmentStatus.STATE_DETACH or self._landing_abort():
-            command.action = AttachmentMechanismCommand.ACTION_RELEASE
-            command.reason = "ceiling abort landing" if self.state == CeilingAttachmentStatus.STATE_ABORT else "ceiling detach"
-        elif self.state in (
-            CeilingAttachmentStatus.STATE_ATTACH_CONTROL,
-            CeilingAttachmentStatus.STATE_SURFACE_HOLD,
-        ):
-            command.action = AttachmentMechanismCommand.ACTION_HOLD
-            command.reason = "ceiling attachment hold"
-        else:
-            command.action = AttachmentMechanismCommand.ACTION_NONE
-            command.reason = "no mechanism action"
-        self.mechanism_candidate_publisher.publish(command)
 
     def _build_status(self, now, dt):
         status = CeilingAttachmentStatus()
@@ -1381,8 +1303,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             self.state == CeilingAttachmentStatus.STATE_DETACH
             or status.fault_detected
         )
-        status.mechanism_release_requested = self.state == CeilingAttachmentStatus.STATE_DETACH or status.abort_land_requested
-        status.mechanism_release_confirmed = self._mechanism_release_confirmed(now)
         status.approach_velocity_z_enu_mps = math.nan
         status.thrust_body_z_normalized = math.nan
         status.attitude_setpoint_valid = False
@@ -1402,10 +1322,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             status.attitude_setpoint_valid = True
             status.attitude_setpoint = self.q_hover
         elif self.state == CeilingAttachmentStatus.STATE_DETACH:
-            if self._mechanism_release_confirmed(now):
-                status.thrust_body_z_normalized = self._detach_thrust(dt)
-            else:
-                status.thrust_body_z_normalized = -self._surface_hold_thrust()
+            status.thrust_body_z_normalized = self._detach_thrust(dt)
             status.attitude_setpoint_valid = True
             status.attitude_setpoint = self.q_hover
         elif status.abort_land_requested:
@@ -1486,12 +1403,10 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         candidate.acquire_request = status.acquire_request
         candidate.keep_ownership = status.keep_ownership
         candidate.ceiling_abort_land_requested = status.abort_land_requested
-        mechanism_released = self._mechanism_release_confirmed(status.header.stamp)
         candidate.ceiling_rc_assist_blocked = bool(
             status.state in (CeilingAttachmentStatus.STATE_NORMAL_FLIGHT, CeilingAttachmentStatus.STATE_CEILING_ARMED,
                              CeilingAttachmentStatus.STATE_ABORT)
-            or not self.motion_ready or self.motion_fatal
-            or (status.state == CeilingAttachmentStatus.STATE_DETACH and not mechanism_released))
+            or not self.motion_ready or self.motion_fatal)
         candidate.ceiling_contact_envelope = bool(
             status.state in (CeilingAttachmentStatus.STATE_ATTACH_CONTROL, CeilingAttachmentStatus.STATE_SURFACE_HOLD)
             or (status.state == CeilingAttachmentStatus.STATE_ABORT and status.abort_land_requested)
@@ -1543,7 +1458,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         self.control_candidate_publisher.publish(
             self._build_control_candidate(status)
         )
-        self._publish_mechanism_candidate(now)
 
 if __name__ == "__main__":
     rospy.init_node("ceiling_attachment_decision_node")

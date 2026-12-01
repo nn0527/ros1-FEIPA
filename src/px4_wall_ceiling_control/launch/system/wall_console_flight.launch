@@ -36,8 +36,6 @@
     <!-- 启用吸顶和侧吸，关闭机构输出及确认要求，侧吸保持阶段不按计时自动脱离。 -->
     <arg name="ceiling_enabled" value="true" />
     <arg name="wall_enabled" value="true" />
-    <arg name="mechanism_output_enabled" value="false" />
-    <arg name="require_mechanism_ack" value="false" />
     <arg name="wall_hold_time_s" value="0.0" />
 
     <!-- 转发两路测距仪串口，设置试验日志别名目录。 -->

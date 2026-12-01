@@ -5,7 +5,7 @@ Automatic passive test logs: [recording guide](docs/sensors.md).
 ROS1 Noetic package for two independent L1 range sensors, ceiling attachment,
 wall perching, owner arbitration and one MAVROS command outlet.
 
-> Safety: controller and physical mechanism outputs default to disabled. This
+> Safety: flight output defaults to disabled. This
 > package never arms PX4. The terminal flight entry can switch between ALTCTL
 > and OFFBOARD when `flight_enabled:=true`. Validate frames, signs, limits and
 > failsafes in SITL/HITL before powered use.
@@ -23,8 +23,6 @@ PX4 state/odom ---------------------------------------------------------------�
                                                         attachment_output_mux
                                                               ├-> MAVROS/PX4
                                                               └-> output owner
-
-ceiling decision -> mechanism candidate -> mechanism output gate -> mechanism driver
 ```
 
 Both decisions publish the same `AttachmentControlCandidate` contract to the
@@ -57,8 +55,8 @@ px4_wall_ceiling_control/
 │   ├── sensors/             hardware adapters and range validation
 │   ├── operator/            RC/terminal command gate
 │   ├── decisions/           ceiling and wall behavior decisions
-│   ├── outputs/             owner mux and mechanism safety gate
-│   └── test_support/        mock flight and mechanism inputs
+│   ├── outputs/             owner mux and MAVROS output
+│   └── test_support/        flight logging and test support
 ├── src/px4_wall_ceiling_control/
 │   ├── adapters/            odometry and MAVROS message boundaries
 │   ├── domain/              ROS-independent geometry, hold and owner logic
@@ -105,7 +103,7 @@ roslaunch px4_wall_ceiling_control attachment_system_mavros.launch \
   ceiling_serial_port:=/dev/serial/by-path/CEILING_DEVICE \
   front_serial_port:=/dev/serial/by-path/FRONT_DEVICE \
   ceiling_enabled:=true wall_enabled:=true \
-  output_enabled:=false mechanism_output_enabled:=false
+  output_enabled:=false
 ```
 
 ## Configuration ownership
@@ -115,7 +113,7 @@ roslaunch px4_wall_ceiling_control attachment_system_mavros.launch \
 | `config/sensors.yaml` | Sensor drivers and two-channel range manager |
 | `config/ceiling_attachment.yaml` | Ceiling decision and controller parameters |
 | `config/wall_perch.yaml` | Wall decision and attitude planner parameters |
-| `config/attachment_output.yaml` | Owner mux, MAVROS adapters and mechanism output gate |
+| `config/attachment_output.yaml` | Owner mux and MAVROS output |
 
 Keep topic names in these YAML files and launch overrides. Algorithm code
 should not acquire additional deployment-specific topic names.

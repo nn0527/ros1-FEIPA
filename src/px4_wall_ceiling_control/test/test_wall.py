@@ -704,7 +704,6 @@ def _attachment_safety_cases():
 
     from px4_wall_ceiling_control.msg import (
         AttachmentControlCandidate,
-        AttachmentMechanismCommand,
         CeilingAttachmentStatus,
         OperatorCommand,
         SensorHealth,
@@ -732,7 +731,6 @@ def _attachment_safety_cases():
     SCRIPT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
     SCRIPT_GROUPS = {
-        "attachment_mechanism_output_node": "outputs",
         "attachment_output_mux_node": "outputs",
         "ceiling_attachment_decision_node": "decisions",
         "sensor_range_manager_node": "sensors",
@@ -755,9 +753,6 @@ def _attachment_safety_cases():
     SensorManagerModule = load_script("sensor_range_manager_node")
     SensorManager = SensorManagerModule.SensorRangeManagerNode
     OutputMux = load_script("attachment_output_mux_node").AttachmentOutputMuxNode
-    MechanismOutput = load_script(
-        "attachment_mechanism_output_node"
-    ).AttachmentMechanismOutputNode
 
 
     class AttachmentSafetyTest(unittest.TestCase):
@@ -973,7 +968,6 @@ def _attachment_safety_cases():
             node.motion_fatal = ''
             node.motion_paused = False
             node.motion_contact_released = False
-            node._mechanism_release_confirmed = lambda _now: True
             candidate = CeilingDecision._build_control_candidate(node, status)
 
             self.assertEqual(
@@ -1874,28 +1868,6 @@ def _attachment_safety_cases():
             node._update_owner(rospy.Time.from_sec(10.0))
 
             self.assertEqual(node.owner, OutputMux.OWNER_WALL)
-
-        def test_mechanism_output_requires_fresh_ceiling_owner(self):
-            node = MechanismOutput.__new__(MechanismOutput)
-            node.output_enabled = True
-            node.require_ceiling_owner = True
-            node.candidate_timeout_s = 0.20
-            node.owner_timeout_s = 0.30
-            node.candidate = AttachmentMechanismCommand(
-                source=AttachmentMechanismCommand.SOURCE_CEILING,
-                action=AttachmentMechanismCommand.ACTION_HOLD,
-                sequence=4,
-            )
-            node.candidate_at = rospy.Time.from_sec(9.9)
-            node.owner = MechanismOutput.OWNER_CEILING
-            node.owner_at = rospy.Time.from_sec(9.9)
-
-            authorized, _reason = node._authorized(rospy.Time.from_sec(10.0))
-            self.assertTrue(authorized)
-
-            node.owner = 0
-            authorized, _reason = node._authorized(rospy.Time.from_sec(10.0))
-            self.assertFalse(authorized)
 
         def test_wall_preflight_does_not_require_top_sensor_health(self):
             node = WallDecision.__new__(WallDecision)

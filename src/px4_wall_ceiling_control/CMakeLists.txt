@@ -18,8 +18,6 @@ add_message_files(
   FILES
   # Unified attachment runtime contracts.
   AttachmentControlCandidate.msg
-  AttachmentMechanismCommand.msg
-  AttachmentMechanismStatus.msg
   CeilingAttachmentStatus.msg
   CeilingRcAssist.msg
   OperatorCommand.msg
@@ -58,7 +56,6 @@ catkin_install_python(PROGRAMS
   scripts/operator/flight_mode_manager_node.py
   scripts/operator/wall_console_server.py
   scripts/operator/ceiling_wall_console.py
-  scripts/outputs/attachment_mechanism_output_node.py
   scripts/outputs/attachment_output_mux_node.py
   scripts/sensors/lidar_distance_node.py
   scripts/sensors/sensor_range_manager_node.py

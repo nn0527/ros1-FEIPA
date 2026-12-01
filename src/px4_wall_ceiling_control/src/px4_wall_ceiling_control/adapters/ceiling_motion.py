@@ -185,8 +185,7 @@ class CeilingMotionMixin:
                > math.radians(self.motion_settings.rc_manual_zero_deg)))
         # Approach keeps its original reference. Once recovery has qualified,
         # manual correction may move the XY reference without moving height.
-        allowed = self.state in (S.STATE_APPROACH, S.STATE_RECOVERY_HOVER) or (
-            self.state == S.STATE_DETACH and self._mechanism_release_confirmed(now))
+        allowed = self.state in (S.STATE_APPROACH, S.STATE_DETACH, S.STATE_RECOVERY_HOVER)
         target = (self.motion_settings.rc_manual_position_weight
                   if allowed and self.motion_rc_active and not self.motion_paused
                   and self.motion_drift < self.motion_settings.horizontal_drift_warn_m else 1.)
@@ -649,8 +648,7 @@ class CeilingMotionMixin:
         detach_contact = False
         if self.state == S.STATE_DETACH:
             released = self._motion_release_ready(now)
-            free = self._mechanism_release_confirmed(now)
-            detach_contact = free and not released
+            detach_contact = not released
         q = tuple(getattr(self.q_hover, k) for k in 'xyzw')
         velocity = linear_velocity_parent_frame(self.odom, self.odom_twist_in_child_frame)
         # The lock records readiness/consent chronology, not an open-loop attitude.
@@ -700,8 +698,6 @@ class CeilingMotionMixin:
                 if self.state == S.STATE_DETACH and not self.baro_handover_reached and not self.detach_height_velocity_enabled:
                     # Reach the separation threshold in finite time, then brake in RECOVERY.
                     desired_vz = min(desired_vz, -min(s.detach_min_down_speed_mps, self.detach_down_speed_mps))
-            if not self._mechanism_release_confirmed(now):
-                desired_vz = 0.
         if self.motion_paused or not self.motion_ready or self.motion_fatal or self.state == S.STATE_ABORT:
             desired_vz = 0.
         if (self.state == S.STATE_DETACH and controller.detach_transition_active
@@ -715,58 +711,56 @@ class CeilingMotionMixin:
             and not flow_glitch
             and velocity[2] < -s.detach_brake_speed_mps
             and self.motion_ready and not self.motion_fatal
-            and self._flight_ready(now) and self._height_feedback(now) is not None
-            and self._mechanism_release_confirmed(now))
+            and self._flight_ready(now) and self._height_feedback(now) is not None)
         target_vz = controller.vertical_target(desired_vz, dt)
         self.motion_last_target_vz = target_vz
         status.target_vertical_speed_mps = target_vz
         vz_feedback = target_vz if flow_glitch else velocity[2]
         if self.state in (S.STATE_CEILING_ARMED, S.STATE_APPROACH, S.STATE_DETACH, S.STATE_RECOVERY_HOVER, S.STATE_ABORT) and not status.abort_land_requested:
-            if self.state != S.STATE_DETACH or self._mechanism_release_confirmed(now):
-                support = controller.vertical_support
-                detach_thrust_max = min(self.max_thrust, support + .12)
-                axis_z = max(.80, rotate_vector(q, (0., 0., 1.))[2])
-                if contact_pressure:
-                    thrust = self._surface_hold_thrust()
-                    self.attach_thrust_command = thrust
-                elif self.detach_height_velocity_enabled and self.state in (S.STATE_DETACH, S.STATE_RECOVERY_HOVER):
-                    output = self.motion_output
-                    sample = self.odom.header.stamp
-                    output_ready = (self.motion_owner == 1 and is_fresh_receipt(self.motion_owner_at, .3, now)
-                        and output is not None and is_fresh_receipt(self.motion_output_at, .2, now)
-                        and is_fresh_source(output.header.stamp, .2, now, future_tolerance_s=0.)
-                        and math.isfinite(output.thrust) and self.detach_min_thrust <= output.thrust <= self.max_thrust)
-                    active = (self.motion_ready and not self.motion_paused and not self.motion_fatal
-                        and self._flight_ready(now) and self._height_feedback(now) is not None
-                        and self._mechanism_release_confirmed(now) and output_ready)
-                    sample_dt = 0.
-                    if (active and self.motion_vertical_sample is not None and self.motion_vertical_output is not None
-                            and sample > self.motion_vertical_sample and output.header.stamp > self.motion_vertical_output):
-                        sample_dt = min((sample-self.motion_vertical_sample).to_sec(),
-                                        (output.header.stamp-self.motion_vertical_output).to_sec())
-                    # Consume timestamps while paused too: never backfill a gap on resume.
-                    if not active or self.motion_vertical_sample is None or self.motion_vertical_output is None or sample_dt > 0.:
-                        self.motion_vertical_sample = sample
-                        self.motion_vertical_output = output.header.stamp if active else None
-                    if controller.detach_transition_active or braking or flow_glitch:
-                        sample_dt = 0.  # Do not wind up vertical integral during entry transition, braking, or laser glitch hold.
-                    thrust = controller.vertical_pi(vz_feedback, axis_z, self.detach_min_thrust,
-                        detach_thrust_max, sample_dt)
-                    if controller.detach_transition_active:
-                        ramp_dt = max(0., (now-getattr(self,'motion_detach_transition_tick',now)).to_sec())
-                        self.motion_detach_transition_tick = now
-                        thrust = controller.detach_transition_thrust(thrust,ramp_dt,advance=active,
-                            brake=braking or (active and not flow_glitch and velocity[2] < -self.detach_down_speed_mps))
-                else:
-                    thrust = (support+s.vertical_speed_kp*(target_vz-vz_feedback))/axis_z
-                entry_transition = self.detach_height_velocity_enabled and self.state in (S.STATE_DETACH,S.STATE_RECOVERY_HOVER) and controller.detach_transition_active
-                if braking:
-                    thrust = controller.descent_braking_thrust(thrust, vz_feedback, axis_z,
-                        self.detach_min_thrust, detach_thrust_max)
-                status.thrust_body_z_normalized = (-clamp(thrust,self.detach_min_thrust,self.max_thrust) if contact_pressure or (entry_transition and not braking) else
-                    -clamp(thrust, self.detach_min_thrust, detach_thrust_max))
-                status.attitude_setpoint = Quaternion(*q)
-                status.attitude_setpoint_valid = True
+            support = controller.vertical_support
+            detach_thrust_max = min(self.max_thrust, support + .12)
+            axis_z = max(.80, rotate_vector(q, (0., 0., 1.))[2])
+            if contact_pressure:
+                thrust = self._surface_hold_thrust()
+                self.attach_thrust_command = thrust
+            elif self.detach_height_velocity_enabled and self.state in (S.STATE_DETACH, S.STATE_RECOVERY_HOVER):
+                output = self.motion_output
+                sample = self.odom.header.stamp
+                output_ready = (self.motion_owner == 1 and is_fresh_receipt(self.motion_owner_at, .3, now)
+                    and output is not None and is_fresh_receipt(self.motion_output_at, .2, now)
+                    and is_fresh_source(output.header.stamp, .2, now, future_tolerance_s=0.)
+                    and math.isfinite(output.thrust) and self.detach_min_thrust <= output.thrust <= self.max_thrust)
+                active = (self.motion_ready and not self.motion_paused and not self.motion_fatal
+                    and self._flight_ready(now) and self._height_feedback(now) is not None
+                    and output_ready)
+                sample_dt = 0.
+                if (active and self.motion_vertical_sample is not None and self.motion_vertical_output is not None
+                        and sample > self.motion_vertical_sample and output.header.stamp > self.motion_vertical_output):
+                    sample_dt = min((sample-self.motion_vertical_sample).to_sec(),
+                                    (output.header.stamp-self.motion_vertical_output).to_sec())
+                # Consume timestamps while paused too: never backfill a gap on resume.
+                if not active or self.motion_vertical_sample is None or self.motion_vertical_output is None or sample_dt > 0.:
+                    self.motion_vertical_sample = sample
+                    self.motion_vertical_output = output.header.stamp if active else None
+                if controller.detach_transition_active or braking or flow_glitch:
+                    sample_dt = 0.  # Do not wind up vertical integral during entry transition, braking, or laser glitch hold.
+                thrust = controller.vertical_pi(vz_feedback, axis_z, self.detach_min_thrust,
+                    detach_thrust_max, sample_dt)
+                if controller.detach_transition_active:
+                    ramp_dt = max(0., (now-getattr(self,'motion_detach_transition_tick',now)).to_sec())
+                    self.motion_detach_transition_tick = now
+                    thrust = controller.detach_transition_thrust(thrust,ramp_dt,advance=active,
+                        brake=braking or (active and not flow_glitch and velocity[2] < -self.detach_down_speed_mps))
+            else:
+                thrust = (support+s.vertical_speed_kp*(target_vz-vz_feedback))/axis_z
+            entry_transition = self.detach_height_velocity_enabled and self.state in (S.STATE_DETACH,S.STATE_RECOVERY_HOVER) and controller.detach_transition_active
+            if braking:
+                thrust = controller.descent_braking_thrust(thrust, vz_feedback, axis_z,
+                    self.detach_min_thrust, detach_thrust_max)
+            status.thrust_body_z_normalized = (-clamp(thrust,self.detach_min_thrust,self.max_thrust) if contact_pressure or (entry_transition and not braking) else
+                -clamp(thrust, self.detach_min_thrust, detach_thrust_max))
+            status.attitude_setpoint = Quaternion(*q)
+            status.attitude_setpoint_valid = True
         if flow_glitch:
             status.reason += '; 光流测距毛刺剔除中，保持上一有效高度'
         if braking:

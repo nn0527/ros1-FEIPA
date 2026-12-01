@@ -15,6 +15,16 @@
 | [console.md](console.md) | 测试台：页面/端口/登录、离线模拟、真机部署、地面恢复 |
 | [records/](records/) | 日期型实飞/台架验证记录与未实现的设计稿，只作历史依据 |
 
+## ROS 消息接口总览
+
+- [OperatorCommand.msg]（`/operator/command`）：传递模式选择、控制启用和接管请求。
+- [SensorHealth.msg]（`/sensor/health`）：报告顶部和前向测距的有效性、时效和错误。
+- [AttachmentControlCandidate.msg]（`/ceiling_attachment/control_candidate`、`/wall_perch/control_candidate`）：提交控制权请求及竖直速度或姿态与推力目标。
+- [CeilingAttachmentStatus.msg]（`/ceiling_attachment/status`）：报告吸顶任务阶段、测距和故障状态。
+- [WallPerchStatus.msg]（`/wall_perch/status`）：报告侧吸和斜面任务阶段、脱离及恢复状态。
+- [CeilingRcAssist.msg]（`/attachment/ceiling_rc_assist`）：回传吸顶时的遥控滚转和俯仰修正。
+- [WallSensorFusionStatus.msg]（`/wall_perch/sensor_fusion_status`）：报告 PX4 光流和测距融合参数的切换、恢复及就绪状态。
+
 ## 阅读顺序
 
 1. 先读 [architecture.md](architecture.md) 了解唯一输出节点与 owner 约束。
@@ -59,7 +69,7 @@ MAVROS 地面恢复页面的前端检查通过 Node.js 单独运行。见 [`test
 
 - 统一运行时只有一个 MAVROS 设定值发布者：`attachment_output_mux_node`。
 - owner 只能从 NONE 获取，结束或超时后需经过中性切换驻留才能被另一行为获取。
-- 飞行输出与物理机构输出各自有默认关闭的总开关；本包不解锁、不起飞。
+- 飞行输出由独立开关控制。本包不解锁、不起飞。
 - 只有新的实际模式反馈才算完成模式交接；服务返回成功不等于已切换。
 - 故障、`cancel` 与状态机退出都不等于物理脱离成功，飞手必须保留已验证的遥控接管路径。
 

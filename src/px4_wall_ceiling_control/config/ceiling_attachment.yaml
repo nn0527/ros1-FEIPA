@@ -9,8 +9,6 @@ ceiling_attachment_decision_node:
   detach_topic: /ceiling_attachment/detach
   status_topic: /ceiling_attachment/status
   control_candidate_topic: /ceiling_attachment/control_candidate
-  mechanism_candidate_topic: /attachment/mechanism_candidate
-  mechanism_status_topic: /attachment/mechanism_status
 
   # 输入新鲜度与飞控准入。滤波系数越小，顶距越平滑、延迟越大；飞控状态超时由统一 launch 的 flight_state_timeout_s 覆盖。
   publish_rate_hz: 50.0
@@ -60,9 +58,6 @@ ceiling_attachment_decision_node:
   max_thrust: 0.90
   hold_timeout_s: 5.0
 
-  # 机构释放。启用回执时按相同序号确认已释放；终端和控制台入口都关闭回执要求。
-  require_mechanism_ack: true
-  mechanism_timeout_s: 1.0
 
   # 故障处理。保留 EKF 姿态、加速度和遥测检查；磁创新比异常在当前配置下只告警。
   abort_land_on_fault: true
