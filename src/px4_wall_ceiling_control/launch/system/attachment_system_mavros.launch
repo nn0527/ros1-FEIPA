@@ -1,49 +1,28 @@
 <launch>
-  <arg name="rc_wall_toggle_enabled" default="false" />
-  <arg name="rc_wall_channel_index" default="11" />
-  <arg name="rc_ch9_up_is_high" default="false" />
-  <!-- Explicit default lets rospy cache this setting instead of querying Master per log. -->
+  <!-- 日志输出 -->
+  <!-- ROS 每次写日志，顺带附上这个节点用到的话题列表 -->
   <param name="/rosout_disable_topics_generation" value="false" />
-  <!--
-    Unified ceiling-attachment + wall-perch chain with one MAVROS output owner.
-    MAVROS must be started separately. Real output defaults to disabled.
-  -->
+  
+  <arg name="record_logs" default="true" />
+  <arg name="test_log_directory" default="$(env HOME)/wall_test_records" />
+  <arg name="test_log_alias_directory" default="" />
+  <arg name="node_output" default="log" />
+
+ 
+
+  <!-- 双路测距仪接线配置 指定默认的 Linux 串口设备路径 -->
   <arg name="ceiling_serial_port"
        default="/dev/serial/by-path/pci-0000:04:00.3-usb-0:4.4:1.0-port0" />
   <arg name="front_serial_port"
        default="/dev/serial/by-path/pci-0000:04:00.3-usb-0:4.1:1.0-port0" />
-  <arg name="ceiling_enabled" default="false" />
-  <arg name="wall_enabled" default="false" />
-  <arg name="wall_sensor_fusion_enabled" default="false" />
-  <arg name="wall_sensor_fusion_restore_tilt_deg" default="80.0" />
-  <arg name="output_enabled" default="false" />
-  <arg name="mechanism_output_enabled" default="false" />
-  <arg name="flight_mode_enabled" default="false" />
-  <!-- PX4 ESTIMATOR_STATUS is normally emitted at 1 Hz. -->
-  <arg name="flight_estimator_timeout_s" default="1.5" />
-  <arg name="flight_state_timeout_s" default="1.5" />
-  <arg name="require_mechanism_ack" default="true" />
-  <arg name="wall_hold_time_s" default="0.0" />
-  <!-- Runtime defaults preserve the flight configuration. Bench launches may
-       lower the altitude gate and cap the final mux output without replacing
-       any sensor, MAVROS, decision, operator or output node. -->
-  <arg name="wall_min_altitude_m" default="0.30" />
-  <arg name="wall_require_min_altitude" default="true" />
-  <arg name="wall_bench_wait_for_ranges" default="false" />
-  <arg name="wall_bench_range_timeout_s" default="1.2" />
-  <arg name="wall_manual_approach" default="false" />
-  <arg name="wall_auto_approach" default="false" />
-  <arg name="wall_flip_thrust_follow_tilt" default="false" />
-  <arg name="output_max_thrust" default="0.85" />
-  <arg name="match_fcu_thrust_on_handover" default="false" />
-  <arg name="thrust_handover_ramp_s" default="1.0" />
-  <arg name="fcu_target_timeout_s" default="0.20" />
+  
+  <!--遥控器的参数配置-->
+  <arg name="rc_wall_toggle_enabled" default="false" />
+  <arg name="rc_wall_channel_index" default="11" />
+  <arg name="rc_ch9_up_is_high" default="false" />
   <arg name="rc_assist_enabled" default="false" />
   <arg name="rc_roll_yaw_enabled" default="false" />
   <arg name="rc_ceiling_roll_pitch_enabled" default="false" />
-  <arg name="preflip_right_roll_deg" default="0.0" />
-  <arg name="recovery_attitude_limits_enabled" default="false" />
-  <arg name="require_rc_center" default="false" />
   <arg name="rc_roll_channel_index" default="-1" />
   <arg name="rc_pitch_channel_index" default="-1" />
   <arg name="rc_throttle_channel_index" default="-1" />
@@ -53,40 +32,68 @@
   <arg name="rc_pwm_center" default="1500" />
   <arg name="rc_pwm_high" default="2000" />
   <arg name="rc_center_tolerance_pwm" default="70" />
-  <arg name="hover_thrust" default="0.49" />
-  <!-- Passive recording is independent of all flight-control nodes. -->
-  <arg name="record_logs" default="true" />
+  <arg name="require_rc_center" default="false" />
   <arg name="kill_guard_enabled" default="false" />
-  <arg name="test_log_directory" default="$(env HOME)/wall_test_records" />
-  <arg name="test_log_alias_directory" default="" />
-  <arg name="node_output" default="log" />
+
+  <!--顶吸配置-->
+  <arg name="ceiling_enabled" default="false" />
+  <arg name="require_mechanism_ack" default="true" />
+  <arg name  ="mechanism_output_enabled" default="false" />
+  
+  <!--侧吸配置-->
+  <arg name="wall_enabled" default="false" />
+  <arg name="wall_sensor_fusion_enabled" default="false" />
+  <arg name="wall_sensor_fusion_restore_tilt_deg" default="80.0" />
+  <arg name="wall_hold_time_s" default="0.0" />
+  <arg name="wall_min_altitude_m" default="0.30" />
+  <arg name="wall_require_min_altitude" default="true" />
+  <arg name="wall_bench_wait_for_ranges" default="false" />
+  <arg name="wall_bench_range_timeout_s" default="1.2" />
+  <arg name="wall_manual_approach" default="false" />
+  <arg name="wall_auto_approach" default="false" />
+  <arg name="wall_flip_thrust_follow_tilt" default="false" />
+  <arg name="preflip_right_roll_deg" default="0.0" />
+  <arg name="recovery_attitude_limits_enabled" default="false" />
+
+  
+
+  <arg name="output_enabled" default="false" />
+  <arg name="flight_mode_enabled" default="false" />
+
+  <arg name="flight_estimator_timeout_s" default="1.5" />
+  <arg name="flight_state_timeout_s" default="1.5" />
+
+  <arg name="hover_thrust" default="0.49" />
+  <arg name="output_max_thrust" default="0.85" />
+  
+  <arg name="match_fcu_thrust_on_handover" default="false" />
+  <arg name="thrust_handover_ramp_s" default="1.0" />
+  <arg name="fcu_target_timeout_s" default="0.20" />
+  
+  
 
   <rosparam command="load"
             file="$(find px4_wall_ceiling_control)/config/sensors.yaml" />
+
   <rosparam command="load"
             file="$(find px4_wall_ceiling_control)/config/ceiling_attachment.yaml" />
+
   <rosparam command="load"
             file="$(find px4_wall_ceiling_control)/config/wall_perch.yaml" />
-  <rosparam command="load" file="$(find px4_wall_ceiling_control)/config/incline_attachment.yaml" />
   <rosparam command="load"
             file="$(find px4_wall_ceiling_control)/config/wall_sensor_fusion.yaml" />
+
+  <rosparam command="load" file="$(find px4_wall_ceiling_control)/config/incline_attachment.yaml" />
+  
   <rosparam command="load"
             file="$(find px4_wall_ceiling_control)/config/attachment_output.yaml" />
-
-  <node if="$(arg record_logs)" pkg="px4_wall_ceiling_control"
-        type="attachment_flight_logger.py" name="attachment_flight_logger"
-        output="screen" required="false">
-    <param name="directory" value="$(arg test_log_directory)" />
-    <param name="alias_directory" value="$(arg test_log_alias_directory)" />
-  </node>
-
+  <!-- 启动顶距和前距测距仪节点 -->
   <node pkg="px4_wall_ceiling_control" type="lidar_distance_node.py"
         name="ceiling_lidar_node" output="$(arg node_output)">
     <param name="serial_port" value="$(arg ceiling_serial_port)" />
     <param name="range_topic" value="/sensor/ceiling/raw" />
     <param name="frame_id" value="ceiling_lidar_link" />
   </node>
-
   <node if="$(eval arg('front_serial_port') != '')"
         pkg="px4_wall_ceiling_control" type="lidar_distance_node.py"
         name="front_lidar_node" output="$(arg node_output)">
@@ -95,6 +102,21 @@
     <param name="frame_id" value="front_lidar_link" />
   </node>
 
+  <node pkg="px4_wall_ceiling_control" type="sensor_range_manager_node.py"
+        name="sensor_range_manager_node" output="$(arg node_output)">
+    <param if="$(arg wall_bench_wait_for_ranges)" name="input_timeout_s"
+           value="$(arg wall_bench_range_timeout_s)" />
+  </node>
+
+  
+  <!-- 启动日志记录 -->
+ <node if="$(arg record_logs)" pkg="px4_wall_ceiling_control"
+        type="attachment_flight_logger.py" name="attachment_flight_logger"
+        output="screen" required="false">
+    <param name="directory" value="$(arg test_log_directory)" />
+    <param name="alias_directory" value="$(arg test_log_alias_directory)" />
+  </node>
+<!--启动终端操作-->
   <node pkg="px4_wall_ceiling_control" type="terminal_operator_node.py"
         name="terminal_operator_node" output="screen">
     <param name="rc_wall_toggle_enabled" value="$(arg rc_wall_toggle_enabled)" />
@@ -103,9 +125,11 @@
     <param name="kill_guard_enabled" value="$(arg kill_guard_enabled)" />
   </node>
 
+<!--检查飞控的失效保护设置是否就绪-->
   <node if="$(arg ceiling_enabled)" pkg="px4_wall_ceiling_control" type="ceiling_failsafe_guard_node.py"
         name="ceiling_failsafe_guard_node" output="$(arg node_output)" />
 
+<!--启动飞行模式管理节点-->
   <node pkg="px4_wall_ceiling_control" type="flight_mode_manager_node.py"
         name="flight_mode_manager_node" output="$(arg node_output)">
     <param name="kill_guard_enabled" value="$(arg kill_guard_enabled)" />
@@ -127,20 +151,7 @@
     <param name="rc_center_tolerance_pwm" value="$(arg rc_center_tolerance_pwm)" />
   </node>
 
-  <node pkg="px4_wall_ceiling_control" type="sensor_range_manager_node.py"
-        name="sensor_range_manager_node" output="$(arg node_output)">
-    <param if="$(arg wall_bench_wait_for_ranges)" name="input_timeout_s"
-           value="$(arg wall_bench_range_timeout_s)" />
-  </node>
-
-  <!-- Keep the manager alive even when disabled so a persisted restore debt
-       can be recovered after restart. Parameter calls run in its own worker. -->
-  <node pkg="px4_wall_ceiling_control" type="wall_sensor_fusion_manager_node.py"
-        name="wall_sensor_fusion_manager_node" output="$(arg node_output)">
-    <param name="enabled" value="$(arg wall_sensor_fusion_enabled)" />
-    <param name="restore_tilt_deg" value="$(arg wall_sensor_fusion_restore_tilt_deg)" />
-  </node>
-
+  <!-- 启动顶吸决策节点 -->
   <node if="$(arg ceiling_enabled)"
         pkg="px4_wall_ceiling_control"
         type="ceiling_attachment_decision_node.py"
@@ -151,6 +162,14 @@
     <param name="state_timeout_s" value="$(arg flight_state_timeout_s)" />
   </node>
 
+  <!-- 启动侧吸时刻传感器融合管理节点 -->
+  <node pkg="px4_wall_ceiling_control" type="wall_sensor_fusion_manager_node.py"
+        name="wall_sensor_fusion_manager_node" output="$(arg node_output)">
+    <param name="enabled" value="$(arg wall_sensor_fusion_enabled)" />
+    <param name="restore_tilt_deg" value="$(arg wall_sensor_fusion_restore_tilt_deg)" />
+  </node>
+  
+  <!-- 启动侧吸决策节点 -->
   <node if="$(arg wall_enabled)"
         pkg="px4_wall_ceiling_control" type="wall_perch_decision_node.py"
         name="wall_perch_decision_node" output="$(arg node_output)">
@@ -173,6 +192,7 @@
     <param name="state_timeout_s" value="$(arg flight_state_timeout_s)" />
   </node>
 
+   <!-- 启动顶吸和侧吸共用的飞控输出节点 -->
   <node pkg="px4_wall_ceiling_control" type="attachment_output_mux_node.py"
         name="attachment_output_mux_node" output="$(arg node_output)">
     <param name="kill_guard_enabled" value="$(arg kill_guard_enabled)" />
@@ -211,7 +231,7 @@
     <param name="thrust_handover_ramp_s"
            value="$(arg thrust_handover_ramp_s)" />
   </node>
-
+  <!-- 启动脱离指令输出节点 -->
   <node pkg="px4_wall_ceiling_control"
         type="attachment_mechanism_output_node.py"
         name="attachment_mechanism_output_node" output="$(arg node_output)">
