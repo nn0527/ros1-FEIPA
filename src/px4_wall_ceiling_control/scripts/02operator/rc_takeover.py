@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""One-shot request; flight control continues independently of this process."""
+# 命令行接管工具：向已运行的飞控管理节点申请把控制交给遥控器。
 import sys
 import rospy
 from std_srvs.srv import Trigger
 
 
+# 遥控接管入口：向接管服务发一次请求，打印结果并退出。
 def main():
     rospy.init_node('request_rc_takeover', anonymous=True)
     try:

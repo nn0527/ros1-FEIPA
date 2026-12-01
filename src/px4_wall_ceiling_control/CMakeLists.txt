@@ -48,18 +48,18 @@ catkin_package(
 
 catkin_install_python(PROGRAMS
   # Unified runtime.
-  scripts/decisions/ceiling_attachment_decision_node.py
-  scripts/decisions/wall_perch_decision_node.py
-  scripts/operator/rc_takeover.py
-  scripts/operator/terminal_operator_node.py
-  scripts/operator/ceiling_failsafe_guard_node.py
-  scripts/operator/flight_mode_manager_node.py
-  scripts/operator/wall_console_server.py
-  scripts/operator/ceiling_wall_console.py
+  scripts/03decisions/ceiling_attachment_decision_node.py
+  scripts/03decisions/wall_perch_decision_node.py
+  scripts/02operator/rc_takeover.py
+  scripts/02operator/terminal_operator_node.py
+  scripts/02operator/ceiling_failsafe_guard_node.py
+  scripts/02operator/flight_mode_manager_node.py
+  scripts/02operator/wall_console_server.py
+  scripts/02operator/ceiling_wall_console.py
   scripts/outputs/attachment_output_mux_node.py
-  scripts/sensors/lidar_distance_node.py
-  scripts/sensors/sensor_range_manager_node.py
-  scripts/sensors/wall_sensor_fusion_manager_node.py
+  scripts/01sensors/lidar_distance_node.py
+  scripts/01sensors/sensor_range_manager_node.py
+  scripts/01sensors/wall_sensor_fusion_manager_node.py
   scripts/test_support/attachment_flight_logger.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )

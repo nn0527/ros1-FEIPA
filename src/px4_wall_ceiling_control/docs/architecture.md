@@ -37,7 +37,7 @@ FSM/controller/setpoint-mux 链路已从本包移除，仅保留在 git 历史�
 | Boundary adapters | `src/.../adapters` | Convert odometry frames and build bounded MAVROS messages |
 | Sensor I/O | `scripts/sensors` | Parse each L1 independently and publish raw ranges |
 | Sensor management | `scripts/sensors` | Validate, age and fan out both channels without mode selection |
-| Operator input | `scripts/operator` | CH8 mode selection plus CH12 start/detach, terminal and web requests |
+| Operator input | `scripts/02operator` | CH8 mode selection plus CH12 start/detach, terminal and web requests |
 | Decisions | `scripts/decisions` | Own ceiling/wall state machines and produce bounded candidates |
 | Flight output | `scripts/outputs` | Lock one owner, validate freshness/state/odom and publish MAVROS setpoints |
 

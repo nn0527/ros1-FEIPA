@@ -1808,7 +1808,7 @@ def _ceiling_fault_land_cases():
             import importlib.util
             from pathlib import Path
             import threading
-            path = Path(__file__).resolve().parents[1]/'scripts/operator/ceiling_failsafe_guard_node.py'
+            path = Path(__file__).resolve().parents[1]/'scripts/02operator/ceiling_failsafe_guard_node.py'
             spec = importlib.util.spec_from_file_location('guard_test_module', str(path))
             module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
             self.n = module.CeilingFailsafeGuard.__new__(module.CeilingFailsafeGuard)

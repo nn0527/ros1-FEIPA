@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-shot terminal commands for a persistent attachment operator intent."""
+# 操作入口：接收遥控器和控制台命令，并持续发布当前任务。
 
 import json
 from functools import wraps
@@ -24,18 +24,22 @@ ATTACHMENT_MODES = {
 }
 
 
+# 回调排队：给处理操作指令的函数加上同一把锁，避免同时改动任务状态。
 def serialized(callback):
+    # 加锁执行：拿到操作锁后再调用原来的函数。
     @wraps(callback)
     def wrapped(self, *args, **kwargs):
         lock = getattr(self, "intent_lock", None)
-        if lock is None:  # Also support legacy isolated test fixtures.
+        if lock is None:
             return callback(self, *args, **kwargs)
         with lock:
             return callback(self, *args, **kwargs)
     return wrapped
 
 
+# 操作指令节点：把网页、终端和遥控器的操作整理成统一的任务请求。
 class TerminalOperatorNode:
+    # 操作节点设置：准备遥控通道、任务状态、命令回执和定时发布。
     def __init__(self):
         self.intent_lock = threading.RLock()
         self.rc_wall_toggle_enabled = bool(rospy.get_param("~rc_wall_toggle_enabled", False))
@@ -92,10 +96,11 @@ class TerminalOperatorNode:
         rospy.Subscriber("/mavros/state", State, self._on_state, queue_size=10)
         self.timer = rospy.Timer(rospy.Duration(0.1), self._on_timer)
 
+    # 外部命令入口：解析终端或网页请求，核对请求内容并回复处理结果。
     @serialized
     def _on_command(self, message):
         if not message.data.lstrip().startswith("{"):
-            return self._apply_command(message)  # Preserve existing terminal commands.
+            return self._apply_command(message)
         request_id = ""
         command = "ceiling"
         try:
@@ -164,7 +169,7 @@ class TerminalOperatorNode:
                 if command == "wall" and accepted:
                     reason = "侧吸节点已接收：等待接近准入及接管条件"
                 if accepted:
-                    self._publish_intent()  # Confirmed intent is sent immediately, not on the next timer tick.
+                    self._publish_intent()
             reply = {"id":request_id,"command":command,"accepted":accepted,"reason":reason,
                      "mode":self.mode,"enable_control":accepted,
                      "ros_time":rospy.Time.now().to_sec()}
@@ -174,17 +179,20 @@ class TerminalOperatorNode:
             self.command_ack_pub.publish(String(data=json.dumps(reply,ensure_ascii=False)))
         rospy.logwarn("operator request acknowledgement: %s", json.dumps(reply, ensure_ascii=False))
 
+    # 命令回执：把请求是否被接受及原因发回给请求方。
     def _ack_request(self, reply):
         if len(self.request_acks) >= 32:
             self.request_acks.pop(next(iter(self.request_acks)))
         self.request_acks[reply["id"]] = reply
         self.command_ack_pub.publish(String(data=json.dumps(reply, ensure_ascii=False)))
 
+    # 启动前的飞行模式：按任务类型查出飞控应处于定点还是定高模式。
     def _pilot_mode(self, command):
         if command == "wall":
             return str(rospy.get_param("/flight_mode_manager_node/wall_pilot_mode", "ALTCTL")).upper()
         return "POSCTL"
 
+    # 当前任务选择：按配置读取网页选择或已确认的遥控器档位。
     def _selection_status(self):
         if not getattr(self, "rc_wall_toggle_enabled", False):
             return "console:" + (self.console_selected_mode or "")
@@ -194,6 +202,7 @@ class TerminalOperatorNode:
             return self.ch9.selected or "unavailable"
         return "unavailable"
 
+    # 启动档位检查：核对遥控器的任务选择与启动请求是否一致。
     def _start_mode_problem(self, command):
         if not getattr(self, "rc_wall_toggle_enabled", False):
             return ""
@@ -206,6 +215,7 @@ class TerminalOperatorNode:
             return "遥控 CH9 优先，启动请求与 CH9 档位不一致"
         return ""
 
+    # 执行操作指令：检查当前任务和飞控状态，再处理启动、脱离或取消。
     def _apply_command(self, message):
         command = message.data.strip().lower()
         if command in ("ceiling", "wall", "incline", "detach") and getattr(self, "kill_guard_enabled", False):
@@ -258,8 +268,6 @@ class TerminalOperatorNode:
             self.detach_pulse = True
             rospy.loginfo("terminal operator: detach requested")
         elif command == "cancel":
-            # Release the behavior request. Decision nodes then execute their
-            # recovery path; this does not force a premature mode change.
             self.mode = OperatorCommand.MODE_STANDBY
             self.detaching = False
             self.detach_pulse = False
@@ -268,6 +276,7 @@ class TerminalOperatorNode:
         else:
             rospy.logwarn("terminal operator: use ceiling, wall, detach or cancel")
 
+    # 飞控状态变化：更新连接、解锁和模式信息，判断本轮操作是否已经交回。
     @serialized
     def _on_state(self, message):
         self.flight_at = rospy.Time.now()
@@ -311,14 +320,17 @@ class TerminalOperatorNode:
             self.was_offboard = False
             self.pilot_handover_request_time = rospy.Time(0)
 
+    # 释放操作请求：清除当前任务意图，让操作节点回到待命。
     def _release_intent(self):
         self.mode = OperatorCommand.MODE_STANDBY
         self.detaching = self.detach_pulse = self.was_offboard = False
 
         self.pilot_handover_request_time = rospy.Time(0)
+    # 急停通道设置：从飞控读取遥控急停开关所需的参数。
     def _load_kill_config(self):
         try:
             get = rospy.ServiceProxy("/mavros/param/get", ParamGet)
+            # 急停参数读取：按名称查询一项飞控设置，供识别急停开关使用。
             def read(name, integer=False):
                 result = get(param_id=name)
                 if not result.success:
@@ -333,11 +345,13 @@ class TerminalOperatorNode:
         finally:
             self.kill_config_loading = False
 
+    # 任务选择通道检查：读取飞控参数，核对 CH9 是否适合用来选择任务。
     def _load_ch9_mapping(self, epoch):
         verified = False
         try:
             get = rospy.ServiceProxy("/mavros/param/get", ParamGet)
 
+            # 通道参数读取：查询一项映射参数，必需参数读取失败时报告原因。
             def read(name, optional=False):
                 reply = get(param_id=name)
                 if reply.success:
@@ -356,6 +370,7 @@ class TerminalOperatorNode:
                     self.ch9_mapping_verified = verified
                 self.ch9_mapping_loading = False
 
+    # 遥控器输入：读取通道值，识别任务选择、触发动作和急停。
     @serialized
     def _on_rc(self, message):
         self.rc_channels, self.rc_at = tuple(message.channels), rospy.Time.now()
@@ -369,20 +384,22 @@ class TerminalOperatorNode:
         if self.kill_guard_enabled and self._kill_report().get("active"):
             self._release_intent()
 
+    # 贴墙状态：记住当前贴墙动作和反馈时间，供处理遥控操作时使用。
     @serialized
     def _on_wall_status(self, message):
         self.wall_status, self.wall_status_at = message, rospy.Time.now()
-        # A rejected/timed-out request can be retried by either operator input.
         if (self.mode in (OperatorCommand.MODE_WALL, OperatorCommand.MODE_INCLINE)
                 and message.state == WallPerchStatus.STATE_WALL_HOLD
                 and not message.detach_pending and not self.detach_pulse):
             self.detaching = False
 
+    # 遥控按钮触发：先检查是否在等吸顶交回确认，再按当前任务处理按钮。
     def _on_wall_toggle(self):
         if self._request_ceiling_handover(rospy.Time.now()):
             return
         self._on_attachment_toggle()
 
+    # 急停状态：结合开关配置和遥控输入，判断急停信号是否可信、是否生效。
     def _kill_report(self):
         now = rospy.Time.now()
         if self.kill_config is None:
@@ -390,6 +407,7 @@ class TerminalOperatorNode:
         fresh = self.rc_at is not None and 0 <= (now - self.rc_at).to_sec() <= 0.25
         return self.kill_config.report(self.rc_channels, fresh)
 
+    # 定时更新：发布操作意图和开关状态，供飞行节点持续检查。
     @serialized
     def _on_timer(self, _event):
         self.selected_mode_pub.publish(String(data=self._selection_status()))
@@ -406,6 +424,7 @@ class TerminalOperatorNode:
                 self.wall_detach_pub.publish(Bool(data=True))
             self.detach_pulse = False
 
+    # 操作意图：把当前任务、控制请求和脱离信号发给相关节点。
     def _publish_intent(self):
         command = OperatorCommand()
         command.header.stamp = rospy.Time.now()
@@ -421,11 +440,13 @@ class TerminalOperatorNode:
         self.command_pub.publish(command)
 
 
+    # 吸顶状态：保存吸顶阶段和反馈时间，供离顶与交回时检查。
     @serialized
     def _on_ceiling_status(self, message):
         self.ceiling_status, self.ceiling_status_at = message, rospy.Time.now()
 
 
+    # 离顶交回确认：检查吸顶恢复状态是否允许操作者确认交回飞手。
     def _request_ceiling_handover(self, now):
         c = getattr(self, 'ceiling_status', None)
         fresh = lambda stamp, limit: stamp is not None and 0 <= (now-stamp).to_sec() <= limit
@@ -452,6 +473,7 @@ class TerminalOperatorNode:
         return True
 
 
+    # 贴墙或斜面按钮：根据当前阶段，把一次按键解释为启动或脱离请求。
     def _on_wall_or_incline_toggle(self):
         now = rospy.Time.now()
         fresh = lambda stamp, limit: stamp is not None and 0 <= (now-stamp).to_sec() <= limit
@@ -465,9 +487,6 @@ class TerminalOperatorNode:
         if (self.mode == OperatorCommand.MODE_STANDBY and not self.detaching
                 and wall.state == WallPerchStatus.STATE_IDLE
                 and not wall.keep_ownership):
-            # In IDLE, fault_detected includes the expected absence of OFFBOARD.
-            # Check odometry separately; fresh, armed FCU/kill/pilot-mode checks
-            # here and the manager's preflight gates still guard acquisition.
             if not wall.odom_fresh:
                 rospy.logwarn("CH12 wall rejected: wall odometry unavailable or stale")
                 return
@@ -492,6 +511,7 @@ class TerminalOperatorNode:
         self._apply_command(String(data=command))
 
 
+    # 吸附操作按钮：结合任务选择和飞控状态，将按键分给对应任务处理。
     def _on_attachment_toggle(self):
         now = rospy.Time.now()
         fresh = lambda stamp, limit: stamp is not None and 0 <= (now-stamp).to_sec() <= limit

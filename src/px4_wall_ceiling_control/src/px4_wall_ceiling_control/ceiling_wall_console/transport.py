@@ -10,7 +10,7 @@ import time
 
 PACKAGE = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location(
-    "ceiling_wall_console_backend", PACKAGE / "scripts/operator/wall_console_server.py")
+    "ceiling_wall_console_backend", PACKAGE / "scripts/02operator/wall_console_server.py")
 backend = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backend)
 
@@ -37,7 +37,7 @@ class BridgeTransport(backend.SSHTransport):
 
     def command(self):
         workspace = self.args.remote_workspace
-        worker = workspace + "/src/px4_wall_ceiling_control/scripts/operator/wall_console_server.py"
+        worker = workspace + "/src/px4_wall_ceiling_control/scripts/02operator/wall_console_server.py"
         script = "source /opt/ros/noetic/setup.bash && source " + shlex.quote(workspace + "/devel/setup.bash")
         script += " && exec python3 " + shlex.quote(worker) + " --bridge"
         command = ["docker", "exec", "-i", self.args.container, "bash", "-lc", script]

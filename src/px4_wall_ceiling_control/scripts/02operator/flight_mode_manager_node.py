@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Pilot position/altitude mode -> OFFBOARD -> controlled pilot-mode handover.
-
-The output mux remains the sole MAVROS setpoint publisher. This node requests
-its attitude prestream and uses MAVROS only to change flight modes.
-"""
+# 飞行模式交接：检查反馈，协调进入自动控制和交回飞手的过程。
 
 import threading
 import time
@@ -36,6 +32,7 @@ from px4_wall_ceiling_control.msg import (
 from px4_wall_ceiling_control.adapters.rc_takeover import RCTakeoverManager
 
 
+# 飞行模式管理器：负责从飞手控制切入自动控制，并在恢复后交回飞手。
 class FlightModeManagerNode(RCTakeoverManager):
     IDLE = "IDLE"
     WAITING_WALL = "WAITING_WALL"
@@ -46,6 +43,7 @@ class FlightModeManagerNode(RCTakeoverManager):
     RETURNING = "RETURNING"
     LOCKED = "LOCKED"
 
+    # 节点设置：读取接管条件，接收飞控和任务状态，准备发送模式切换请求。
     def __init__(self):
         install_kill_guard(self, rospy, String)
         self.enabled = bool(rospy.get_param("~enabled", False))
@@ -194,7 +192,6 @@ class FlightModeManagerNode(RCTakeoverManager):
         rospy.Subscriber(
             "/mavros/local_position/odom", Odometry, self._on_odom, queue_size=10
         )
-        # Intent cleanup needs live pilot input even when stick centering is disabled.
         rospy.Subscriber(
             rospy.get_param("~rc_topic", "/mavros/rc/in"),
             RCIn, self._on_rc, queue_size=1,
@@ -224,7 +221,6 @@ class FlightModeManagerNode(RCTakeoverManager):
         rospy.Subscriber(
             "/wall_perch/status", WallPerchStatus, self._on_wall, queue_size=10
         )
-        # A disabled manager can still own a journaled restoration after restart.
         rospy.Subscriber('/wall_perch/sensor_fusion_status', WallSensorFusionStatus,
                          self._on_wall_fusion_status, queue_size=1)
         rospy.Subscriber('/mavros/px4flow/raw/optical_flow_rad', OpticalFlowRad,
@@ -239,8 +235,9 @@ class FlightModeManagerNode(RCTakeoverManager):
         if not self.enabled:
             rospy.logwarn("automatic flight mode handover is disabled")
 
+    # 电机反馈请求：请飞控按指定频率回报电机输出，供后续检查。
     def _request_motor_telemetry(self):
-        # Run only from the telemetry worker, never block the control timer.
+        # 未解锁检查：确认飞控仍然连着且未解锁，才允许继续请求遥测。
         def disarmed():
             flight = self.flight
             return (flight is not None and is_fresh(self.flight_at, self.state_timeout_s, rospy.Time.now())
@@ -256,9 +253,8 @@ class FlightModeManagerNode(RCTakeoverManager):
             rospy.loginfo('Requested SERVO_OUTPUT_RAW 10 Hz; reception must be checked in /mavros/rc/out')
         return result.success
 
+    # 电机反馈维护：在地面定期检查并补发请求，处理飞控重启后丢失的设置。
     def _motor_telemetry_loop(self):
-        # Requests are volatile across FCU reboot. Retry while disarmed;
-        # acknowledgement alone does not prove the FCU emits output samples.
         next_attempt = 0.0
         while not rospy.is_shutdown():
             if time.monotonic() >= next_attempt:
@@ -269,6 +265,7 @@ class FlightModeManagerNode(RCTakeoverManager):
                     rospy.logwarn_throttle(30, 'Motor output telemetry unavailable: %s', exc)
             time.sleep(2)
 
+    # 飞控状态：记录当前飞行模式，并判断飞控是否已经响应本轮切换请求。
     def _on_flight(self, message):
         if (getattr(self, "ceiling_motion_enabled", False)
                 and getattr(self, "selected_mode", None) == OperatorCommand.MODE_CEILING):
@@ -291,7 +288,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             request = getattr(self, 'range_posctl_request', None)
             if (message.mode.upper() == 'POSCTL' and request is not None and request[0] == identity
                     and message.header.stamp.to_sec() <= request[1]):
-                return  # A pre-request cached POSCTL message cannot confirm this RPC.
+                return
             self.range_flight_source = (identity, message.header.stamp)
         if message.connected and message.mode.upper() in ("ALTCTL", "POSCTL"):
             self.last_pilot_mode = message.mode.upper()
@@ -308,57 +305,69 @@ class FlightModeManagerNode(RCTakeoverManager):
                     self.pilot_intent_request_at = None
                     self.cancel_entry_stable_since = None
 
+    # 里程计反馈：记下飞机的姿态、速度和收到消息的时间。
     def _on_odom(self, message):
         self.odom, self.odom_at = message, rospy.Time.now()
 
+    # 遥控器反馈：保存最新的遥控输入，供接管和交回前检查。
     def _on_rc(self, message):
         self.rc_channels, self.rc_at = tuple(message.channels), rospy.Time.now()
 
+    # 飞控估计状态：记录位置和速度估计是否可用。
     def _on_estimator(self, message):
         self.estimator, self.estimator_at = message, rospy.Time.now()
 
+    # 操作指令：记下操作者选择的任务和请求时间。
     def _on_operator(self, message):
         self.operator, self.operator_at = message, rospy.Time.now()
 
+    # 雷达健康状态：记录两路距离是否可用，供接管前检查。
     def _on_sensor(self, message):
         self.sensor, self.sensor_at = message, rospy.Time.now()
 
+    # 控制输出反馈：记录输出类型和时间，用来判断目标是否在连续发送。
     def _on_output(self, message):
         self.output_mode, self.output_at = int(message.data), rospy.Time.now()
         if self.output_mode == 2:
             self.entry_stream_loss_since = None
 
+    # 控制权反馈：记下输出节点当前接受哪一个任务的指令。
     def _on_owner(self, message):
         self.owner, self.owner_at = int(message.data), rospy.Time.now()
 
+    # 吸顶进度：接收吸顶节点的阶段和反馈，供接管、离顶和交回时检查。
     def _on_ceiling(self, message):
         self.ceiling, self.ceiling_at = message, rospy.Time.now()
 
+    # 贴墙进度：接收贴墙节点的阶段和反馈，供翻转、离墙和交回时检查。
     def _on_wall(self, message):
         self.wall, self.wall_at = message, rospy.Time.now()
 
+    # 融合参数反馈：记录飞控光流和测距参数的恢复状态。
     def _on_wall_fusion_status(self, message):
         self.wall_fusion_status_snapshot = (message, rospy.Time.now())
 
+    # 光流反馈：保存最近一条光流消息和它的接收时间。
     def _on_wall_fusion_flow(self, message):
         self.wall_fusion_flow_snapshot = (message, rospy.Time.now())
 
+    # 融合恢复计时：清除上一轮的稳定记录，让新一轮重新积累有效样本。
     def _reset_wall_fusion_gate(self):
         self.wall_fusion_since = self.wall_fusion_last_sample = None
         self.wall_fusion_samples = 0
-        # Never reuse pre-restoration stability for a late mode request.
         self.cancel_entry_stable_since = None
         self.wall_timeout_stable_since = self.wall_timeout_last_odom = None
         self.wall_timeout_safe_samples = 0
 
+    # 融合恢复要求：判断当前任务是否必须确认光流和测距恢复。
     def _wall_fusion_required(self):
         snapshot = getattr(self, 'wall_fusion_status_snapshot', None)
         return bool(getattr(self, 'wall_sensor_fusion_enabled', False)
                     or (snapshot is not None
                         and (snapshot[0].enabled or snapshot[0].restore_required)))
 
+    # 融合恢复检查：参数恢复后，还要等到连续收到有效反馈才算就绪。
     def _wall_fusion_ready(self, now):
-        """Require restored parameters and continuous fresh post-buffer feedback."""
         if not self._wall_fusion_required():
             return True
         snapshot = getattr(self, 'wall_fusion_status_snapshot', None)
@@ -411,13 +420,11 @@ class FlightModeManagerNode(RCTakeoverManager):
         self.wall_fusion_reason = '' if confirmed else '等待参数恢复后新光流连续有效0.30秒'
         return confirmed
 
+    # 交回前的融合检查：判断当前恢复情况是否允许把控制交给飞手。
     def _wall_fusion_handover_ready(self, now):
         snapshot = getattr(self, 'wall_fusion_status_snapshot', None)
         status = snapshot[0] if snapshot is not None else None
         debt = bool(status is not None and status.restore_required)
-        # A corrupt journal has unknown originals, so the manager advertises
-        # enabled/ERROR even though it cannot assert restore_required. Keep
-        # that barrier after canceled-entry cleanup clears selected_mode.
         manager_blocked = bool(status is not None and status.enabled
             and (status.phase == 'ERROR' or not status.snapshot_valid
                  or not status.parameters_restored or not status.control_ready))
@@ -426,6 +433,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             return self._wall_fusion_ready(now)
         return True
 
+    # 阶段切换：记录新阶段、进入时间及切换原因。
     def _set_phase(self, phase, reason=None):
         if self.phase != phase:
             if reason:
@@ -442,13 +450,14 @@ class FlightModeManagerNode(RCTakeoverManager):
         if reason:
             self.phase_reason = reason
 
+    # 当前任务：从仍然有效的操作指令中取出要启动的模式。
     def _requested_mode(self, now):
         if not is_fresh(self.operator_at, self.operator_timeout_s, now):
             return None
         if self.operator is None or not self.operator.enable_control:
             return None
         if self.operator.mode == OperatorCommand.MODE_INCLINE:
-            return OperatorCommand.MODE_WALL  # Shared physical output owner.
+            return OperatorCommand.MODE_WALL
         if self.operator.mode in (
             OperatorCommand.MODE_CEILING,
             OperatorCommand.MODE_WALL,
@@ -456,9 +465,11 @@ class FlightModeManagerNode(RCTakeoverManager):
             return self.operator.mode
         return None
 
+    # 吸顶失联保护反馈：记下参数检查结果以及收到结果的时间。
     def _on_ceiling_failsafe(self, message):
         self.ceiling_failsafe_ready, self.ceiling_failsafe_at = message.data, rospy.Time.now()
 
+    # 接管前检查：找出飞控、传感器或操作条件中还缺少哪一项。
     def _preflight_failure_reason(self, now, selected):
         if (selected == OperatorCommand.MODE_CEILING and getattr(self, 'ceiling_failsafe_guard_required', False)
                 and not (getattr(self, 'ceiling_failsafe_ready', False)
@@ -510,11 +521,11 @@ class FlightModeManagerNode(RCTakeoverManager):
             getattr(self, "wall_bench_wait_for_ranges", False)
             or getattr(self, "ignore_range_loss_during_attachment", False)
         ):
-            return None  # Range faults are diagnostic; automatic takeover does not require ranges.
+            return None
         if selected == OperatorCommand.MODE_CEILING and not self._ceiling_position_ready(now):
             return "吸顶POSCTL接管需要新鲜有效的水平位置及速度估计"
         if selected == OperatorCommand.MODE_CEILING and getattr(self, "ceiling_distance_gate_enabled", False):
-            return None  # Decision pauses on range loss; takeover still requires its valid gate.
+            return None
         if self.sensor is None:
             return "sensor health unavailable"
         if not is_fresh(self.sensor_at, self.sensor_timeout_s, now):
@@ -527,6 +538,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             return None
         return "unsupported attachment mode"
 
+    # 飞手模式：按任务和配置选定交接用的定高或定点模式。
     def _pilot_mode(self, selected=None):
         if getattr(self, "phase", None) == "RC_TAKEOVER":
             return self.rc_takeover_return_mode
@@ -535,6 +547,7 @@ class FlightModeManagerNode(RCTakeoverManager):
         selected = getattr(self,"selected_mode",None) if selected is None else selected
         return getattr(self,"wall_pilot_mode","ALTCTL") if selected == OperatorCommand.MODE_WALL else "POSCTL"
 
+    # 水平反馈检查：判断贴墙任务需要的水平姿态和运动反馈是否可用。
     def _wall_horizontal_ready(self, now, stable=False):
         if not getattr(self,"wall_horizontal_velocity_enabled",False):return True
         wall=getattr(self,"wall",None)
@@ -547,13 +560,16 @@ class FlightModeManagerNode(RCTakeoverManager):
             and self.estimator.velocity_horiz_status_flag and not self.estimator.const_pos_mode_status_flag
             and (self._pilot_mode() != "POSCTL" or self.estimator.pos_horiz_rel_status_flag or self.estimator.pos_horiz_abs_status_flag))
 
+    # 接管准备：检查所选任务是否通过启动前的检查。
     def _preflight_ready(self, now, selected):
         return self._preflight_failure_reason(now, selected) is None
 
+    # 等待取消：收到取消命令时标记退出本轮贴墙等待。
     def _on_wait_cancel(self, message):
         if message.data and self.phase == self.WAITING_WALL:
             self.manual_wait_canceled = True
 
+    # 吸顶定位检查：确认飞控的位置和速度估计满足接管要求。
     def _ceiling_position_ready(self, now):
         e = getattr(self, "estimator", None)
         return bool(e is not None and is_fresh(getattr(self, "estimator_at", None), self.estimator_timeout_s, now)
@@ -562,6 +578,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             and (not getattr(self, "ceiling_motion_enabled", False)
                  or is_fresh_source(e.header.stamp, self.estimator_timeout_s, now)))
 
+    # 吸顶接管条件：检查顶距和吸顶控制反馈是否允许切入自动模式。
     def _ceiling_takeover_ready(self, now):
         if not getattr(self, "ceiling_distance_gate_enabled", False) or self.selected_mode != OperatorCommand.MODE_CEILING:
             return True
@@ -576,6 +593,7 @@ class FlightModeManagerNode(RCTakeoverManager):
         speed=vertical_speed_enu_mps(self.odom,self.odom_twist_in_child_frame)
         return math.isfinite(speed)
 
+    # 吸顶等待原因：说明目前是哪项反馈或接管条件还没准备好。
     def _ceiling_wait_reason(self,now):
         if self.ceiling is None or not is_fresh(self.ceiling_at,self.status_timeout_s,now):
             return "吸顶请求已接收：等待新鲜吸顶状态；仍由飞手控制POSCTL"
@@ -594,22 +612,25 @@ class FlightModeManagerNode(RCTakeoverManager):
             return "吸顶请求已接收：等待新鲜有效里程计；仍由飞手控制POSCTL"
         return "吸顶请求已接收：等待有效竖直速度估计；仍由飞手控制POSCTL"
 
+    # 斜面选择：判断操作者当前请求的是否是斜面任务。
     def _incline_intent(self):
         return getattr(getattr(self, 'operator', None), 'mode', None) == OperatorCommand.MODE_INCLINE
 
+    # 自动接近选择：判断本轮是否要由程序控制飞机接近墙面。
     def _auto_wall_selected(self):
         return (getattr(self, "wall_auto_approach", False) or self._incline_intent()) and self.selected_mode == OperatorCommand.MODE_WALL
 
+    # 贴墙接管等待：判断本轮是否需要先进入等待阶段再切换模式。
     def _gated_wall_selected(self):
         return self._manual_wall_selected() or self._auto_wall_selected()
 
+    # 贴墙接管条件：按当前接近方式检查能否接管。
     def _wall_takeover_ready(self, now):
         if self._incline_intent():
             wall = getattr(self, 'wall', None)
             return bool(wall is not None and is_fresh(getattr(self, 'wall_at', None), self.status_timeout_s, now)
                 and is_fresh_source(wall.header.stamp, self.status_timeout_s, now, future_tolerance_s=0.)
                 and wall.incline_active and wall.incline_ready and wall.state == WallPerchStatus.STATE_IDLE
-                # Top range remains diagnostic; it does not gate incline approach takeover.
                 and wall.front_ready and wall.front_range_fresh
                 and wall.horizontal_equilibrium_valid and wall.entry_height_ready)
         if not self._auto_wall_selected():
@@ -621,8 +642,6 @@ class FlightModeManagerNode(RCTakeoverManager):
                      or wall.horizontal_equilibrium_valid)
                 and wall.entry_height_ready):
             return False
-        # This bypass applies before OFFBOARD as well as during attachment.
-        # Do not manufacture front_ready: valid distance still gates the flip.
         if getattr(self, "ignore_range_loss_during_attachment", False):
             return True
         return bool(wall.front_ready and wall.front_range_fresh
@@ -630,9 +649,11 @@ class FlightModeManagerNode(RCTakeoverManager):
                     and self.sensor is not None and is_fresh(self.sensor_at, self.sensor_timeout_s, now)
                     and self.sensor.front_valid)
 
+    # 手动接近选择：判断本轮是否由飞手先把飞机移到墙前。
     def _manual_wall_selected(self):
         return not self._incline_intent() and getattr(self, "wall_manual_approach", False) and self.selected_mode == OperatorCommand.MODE_WALL
 
+    # 手动接近检查：检查飞机靠墙后是否满足自动接管条件。
     def _manual_wall_ready(self, now):
         wall = self.wall
         return bool(wall is not None and is_fresh(self.wall_at, self.status_timeout_s, now)
@@ -643,9 +664,11 @@ class FlightModeManagerNode(RCTakeoverManager):
                     and self.sensor is not None and is_fresh(self.sensor_at, self.sensor_timeout_s, now)
                     and self.sensor.front_valid)
 
+    # 手动等待用时：计算从进入贴墙等待到现在过了多久。
     def _manual_wait_elapsed(self, monotonic_now):
         return monotonic_now - self.manual_wall_wait_started
 
+    # 手动等待原因：说明当前还在等待哪项接管条件。
     def _manual_wait_reason(self, now, monotonic_now):
         remaining = max(0.0, self.manual_wall_wait_timeout_s - self._manual_wait_elapsed(monotonic_now))
         if self._auto_wall_selected():
@@ -657,6 +680,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             return "等待自动接近接管：保持 {}；前距≤0.50 m连续0.40 s且两路雷达有效，等待窗口剩余 {:.0f} 秒".format(self._pilot_mode(),remaining)
         return "等待飞手手动接近：保持 {}；需有效距离连续满足翻转阈值，等待窗口剩余 {:.0f} 秒".format(self._pilot_mode(),remaining)
 
+    # 预发送检查：确认输出节点正在及时发出所需的控制目标。
     def _stream_ready(self, now):
         return bool(
             self.output_mode == 2
@@ -665,21 +689,17 @@ class FlightModeManagerNode(RCTakeoverManager):
             and is_fresh(self.owner_at, self.output_timeout_s, now)
         )
 
+    # 吸顶接管过渡：判断本轮切换期间是否应当看到吸顶节点取得控制权。
     def _ceiling_entry_owner_expected(self, monotonic_now):
         return bool(
             self.phase == self.ENTERING
             and self.selected_mode == OperatorCommand.MODE_CEILING
-            and self.owner == 1  # AttachmentControlCandidate.SOURCE_CEILING
+            and self.owner == 1
             and self._current_offboard_request(monotonic_now)
         )
 
+    # 进入自动模式的输出：检查预发送或本轮吸顶输出是否仍然有效。
     def _entry_stream_ready(self, now, monotonic_now):
-        """Accept prestream or this attempt's confirmed ceiling ownership.
-
-        Keep _stream_ready strict: before entry, only the owner-free prestream
-        may authorize an OFFBOARD request. Ownership changes during entry are
-        a separate handshake, not proof that the publisher has stopped.
-        """
         if self._stream_ready(now):
             return True
         if not self._ceiling_entry_owner_expected(monotonic_now):
@@ -705,13 +725,11 @@ class FlightModeManagerNode(RCTakeoverManager):
             and not status.approach_timed_out and not status.abort_land_requested
         )
 
+    # 进入时输出中断：判断控制目标停发的时间是否超过允许范围。
     def _entry_stream_failed(self, now, monotonic_now):
         if self._entry_stream_ready(now, monotonic_now):
             self.entry_stream_loss_since = None
             return False
-        # Missing/stale output or an unrelated owner is always a hard failure.
-        # Only the current ceiling handoff may wait for independently delivered
-        # flight/status callbacks, using the existing bounded dropout grace.
         if (not is_fresh(self.output_at, self.output_timeout_s, now)
                 or not is_fresh(self.owner_at, self.output_timeout_s, now)
                 or (self.owner != 0 and not self._ceiling_entry_owner_expected(monotonic_now))):
@@ -720,14 +738,13 @@ class FlightModeManagerNode(RCTakeoverManager):
             self.entry_stream_loss_since = monotonic_now
         return monotonic_now - self.entry_stream_loss_since >= getattr(self, "entry_stream_dropout_grace_s", .12)
 
+    # 取消本轮接管：记录中止原因，开始撤销尚未完成的模式切换。
     def _begin_entry_cancel(self, reason, monotonic_now):
         if self.phase != self.CANCELING_ENTRY:
             self.canceled_entry_mode = self.selected_mode
             self.cancel_entry_started = monotonic_now
             self.cancel_entry_pilot_samples = 0
             self.cancel_entry_stable_since = None
-            # Invalidate workers which have not submitted yet; retain selected mode
-            # and a tombstone for commands already submitted to the FCU.
             self.takeover_attempt = getattr(self, "takeover_attempt", 0) + 1
             self.offboard_request = None
             self._set_phase(self.CANCELING_ENTRY, reason="取消接管处理中：" + reason)
@@ -735,6 +752,7 @@ class FlightModeManagerNode(RCTakeoverManager):
         else:
             self.phase_reason = "取消接管处理中：" + reason
 
+    # 退出自动模式：记录退出原因，准备处理飞控的模式交接。
     def _begin_offboard_exit(self, reason, monotonic_now):
         self._begin_entry_cancel(reason, monotonic_now)
         self.offboard_exit_cleanup = True
@@ -742,6 +760,7 @@ class FlightModeManagerNode(RCTakeoverManager):
         self.last_request_at = None
         self.phase_reason = "OFFBOARD异常退出清理：" + reason + "；禁止新动作"
 
+    # 退出请求检查：判断当前反馈是否允许向飞控发送退出请求。
     def _offboard_exit_request_ready(self, now):
         if not self._wall_fusion_handover_ready(now):return False
         flight = self.flight
@@ -749,9 +768,9 @@ class FlightModeManagerNode(RCTakeoverManager):
                 or not is_fresh(self.flight_at, self.state_timeout_s, now)):
             return False
         if flight.mode.upper() not in ("OFFBOARD", self._pilot_mode()):
-            return False  # Never override a third mode selected by the pilot/failsafe.
+            return False
         if not flight.armed:
-            return flight.mode.upper() == self._pilot_mode()  # Same-mode only.
+            return flight.mode.upper() == self._pilot_mode()
         channels = getattr(self, "rc_channels", None)
         if (channels is None or len(channels) < 4
                 or not is_fresh(self.rc_at, self.rc_timeout_s, now)
@@ -767,6 +786,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             and (e.pos_horiz_rel_status_flag or e.pos_horiz_abs_status_flag)
             and not e.const_pos_mode_status_flag)
 
+    # 退出进度：根据最新飞控状态推进退出流程。
     def _tick_offboard_exit(self, now, monotonic_now, flight_fresh, flight_mode):
         pilot = self._pilot_mode()
         if not flight_fresh or self.flight is None or not self.flight.connected:
@@ -790,7 +810,6 @@ class FlightModeManagerNode(RCTakeoverManager):
         submitted = getattr(self, "pilot_intent_request_at", None)
         if submitted is None:
             if self._offboard_exit_request_ready(now):
-                # A failsafe fallback reports POSCTL but may retain OFFBOARD intention.
                 self._request_mode(pilot)
             self.phase_reason = "OFFBOARD异常退出清理：飞控为" + pilot + "，等待明确重申该模式以清除旧OFFBOARD意图"
             return
@@ -803,9 +822,9 @@ class FlightModeManagerNode(RCTakeoverManager):
         else:
             self.phase_reason = "OFFBOARD异常退出清理：已请求" + pilot + "，等待后续连续模式反馈及在途请求结束；禁止新动作"
 
+    # 取消后的交回条件：检查飞机是否已具备交还飞手控制的条件。
     def _entry_cancel_handover_ready(self, now):
         if not self._wall_fusion_handover_ready(now):return False
-        # If a behavior acquired ownership meanwhile, retain its full recovery gates.
         if self.owner != 0:
             return self._handover_ready(now)
         if (self.output_mode != 2 or not is_fresh(self.output_at, self.output_timeout_s, now)
@@ -831,6 +850,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             and abs(vertical_speed_enu_mps(odom, self.odom_twist_in_child_frame)) <= self.handover_max_vertical_speed_mps
             and all(abs(v) <= .3 for v in (angular.x, angular.y, angular.z)))
 
+    # 取消接管进度：跟踪已发请求和飞控反馈，处理可能迟到的模式切换。
     def _tick_entry_cancel(self, now, monotonic_now, flight_fresh, flight_mode):
         if getattr(self, "offboard_exit_cleanup", False):
             return self._tick_offboard_exit(now, monotonic_now, flight_fresh, flight_mode)
@@ -849,8 +869,6 @@ class FlightModeManagerNode(RCTakeoverManager):
             self.phase_reason = "取消接管处理中：已检测到OFFBOARD，进行有界竖直闭环稳定，等待安全交回" + self._pilot_mode()
         elif flight_mode == self._pilot_mode():
             self.cancel_entry_stable_since = None
-            # Two new FCU heartbeats, quiescent service worker and a full entry
-            # timeout window prevent a stale pilot-mode sample ending cleanup.
             finished = getattr(self, "last_offboard_finished_at", None)
             anchor = max(self.cancel_entry_started, finished or self.cancel_entry_started)
             if (not getattr(self, "request_in_flight", False)
@@ -860,12 +878,10 @@ class FlightModeManagerNode(RCTakeoverManager):
             else:
                 self.phase_reason = "取消接管处理中：飞控为" + self._pilot_mode() + "，等待在途请求结束及连续模式确认"
         else:
-            # Respect a pilot-selected third mode; keep the tombstone to catch a
-            # late OFFBOARD, but never force a mode change from another pilot mode.
             self.phase_reason = "取消接管处理中：飞控为" + flight_mode + "；等待飞手回到" + self._pilot_mode()
 
+    # 遥控输入时效：检查最近的遥控消息是否仍在允许的时间内。
     def _rc_fresh(self, now):
-        # Frame validity is independent of optional calibrated centering channels.
         channels = getattr(self, "rc_channels", None)
         if (channels is None
                 or not is_fresh(getattr(self, "rc_at", None), self.rc_timeout_s, now)):
@@ -879,6 +895,7 @@ class FlightModeManagerNode(RCTakeoverManager):
                     and all(0 <= index < len(channels) for index in indices)
                     and all(800 <= channels[index] <= 2200 for index in indices))
 
+    # 吸顶交回确认：判断是否收到了本轮有效的人工确认。
     def _ceiling_handover_confirmed(self, now):
         status, operator = getattr(self, 'ceiling', None), getattr(self, 'operator', None)
         if status is None or operator is None or not status.recovery_attitude_locked:
@@ -891,6 +908,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             and is_fresh(getattr(self, 'operator_at', None), self.operator_timeout_s, now)
             and is_fresh_source(operator.header.stamp, self.operator_timeout_s, now, future_tolerance_s=0.))
 
+    # 离顶后的交回条件：结合吸顶恢复反馈和确认信号判断是否可以交回。
     def _ceiling_baro_handover_ready(self, now):
         status = getattr(self, "ceiling", None)
         return bool(getattr(self, "ceiling_baro_handover_enabled", False)
@@ -910,6 +928,7 @@ class FlightModeManagerNode(RCTakeoverManager):
                     and not status.detach_failed
                     and not status.fault_detected)
 
+    # 吸顶异常退出：检查吸顶节点是否报告需要退出接近流程。
     def _ceiling_approach_timeout_requested(self, now):
         status = getattr(self, "ceiling", None)
         return bool(
@@ -922,6 +941,7 @@ class FlightModeManagerNode(RCTakeoverManager):
                  or getattr(status, "motion_control_enabled", False))
         )
 
+    # 贴墙接近超时：检查接近是否已超时并请求交回。
     def _wall_approach_timeout_requested(self, now):
         wall=getattr(self, "wall", None)
         return bool(self.selected_mode == OperatorCommand.MODE_WALL
@@ -929,6 +949,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             and wall.state == WallPerchStatus.STATE_ABORT
             and str(wall.reason).startswith("自动接近超时"))
 
+    # 接近超时后的检查：找出当前妨碍安全交回的条件。
     def _wall_timeout_handover_failure(self, now):
         if not self._wall_fusion_handover_ready(now):return self.wall_fusion_reason
         if not kill_clear(self,now):return "急停生效或反馈无效"
@@ -977,6 +998,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             return "等待竖直速度进入原有交接范围"
         return None
 
+    # 超时交回许可：检查飞机是否已连续稳定到可以交回。
     def _wall_timeout_handover_ready(self, now):
         if self._wall_timeout_handover_failure(now) is not None:
             self.wall_timeout_stable_since=self.wall_timeout_last_odom=None
@@ -993,6 +1015,7 @@ class FlightModeManagerNode(RCTakeoverManager):
         return bool(self.wall_timeout_safe_samples>=3 and self.wall_timeout_stable_since is not None
             and (self.odom_at-self.wall_timeout_stable_since).to_sec()>=.3)
 
+    # 贴墙退出要求：判断交回前是否必须等到离墙流程明确结束。
     def _wall_return_requires_exit(self):
         return bool(getattr(self, "selected_mode", None) == OperatorCommand.MODE_WALL
                     and (getattr(self, "wall_return_episode", False)
@@ -1001,6 +1024,7 @@ class FlightModeManagerNode(RCTakeoverManager):
                          or getattr(self, "completed", False)
                          or getattr(self, "wall_fault_return_ready", False)))
 
+    # 测距离墙模式：判断本轮离墙是否使用测距反馈。
     def _wall_range_mode(self):
         s = getattr(self, 'wall', None)
         return bool(getattr(self, 'selected_mode', None) == OperatorCommand.MODE_WALL and s is not None
@@ -1008,15 +1032,18 @@ class FlightModeManagerNode(RCTakeoverManager):
                     and getattr(s, 'detach_range_target_locked', False)
                     and getattr(s, 'detach_vertical_active', False))
 
+    # 测距任务标识：取出动作编号、恢复轮次和目标版本，用来识别本轮反馈。
     def _wall_range_identity(self):
         s = getattr(self, 'wall', None)
         if not self._wall_range_mode():
             return None
         return (s.detach_range_maneuver_id, s.detach_range_episode, s.detach_range_target_revision)
 
+    # 恢复姿态记录：检查贴墙节点是否已经锁定恢复姿态。
     def _captured_recovery(self):
         return bool(getattr(getattr(self, 'wall', None), 'recover_attitude_locked', False))
 
+    # 测距恢复反馈：核对反馈所属任务和当前状态，判断它能否用于交回。
     def _wall_range_feedback_ready(self, now):
         s = getattr(self, 'wall', None)
         if not self._wall_range_mode() or not is_fresh(getattr(self, 'wall_at', None), self.status_timeout_s, now):
@@ -1024,7 +1051,6 @@ class FlightModeManagerNode(RCTakeoverManager):
         if not is_fresh_source(s.header.stamp, self.status_timeout_s, now, future_tolerance_s=0.):
             return False
         if self._captured_recovery():
-            # Captured RECOVER no longer waits for range/velocity convergence.
             return bool(s.recover_stable)
         try:
             config = json.loads(s.detach_range_config_json)
@@ -1042,8 +1068,8 @@ class FlightModeManagerNode(RCTakeoverManager):
             and is_fresh_source(s.detach_range_source_time, timeout, now, future_tolerance_s=future)
             and is_fresh(s.detach_range_received_time, timeout, now))
 
+    # 飞控和遥控检查：列出测距离墙后仍妨碍交回飞手的条件。
     def _range_px4_rc_failure(self, now):
-        """Independent FCU takeover readiness; never uses task Z or fused vz."""
         if not getattr(self, 'enabled', True):
             return '模式管理器未启用自动交回'
         if getattr(self, 'wall_pilot_mode', 'POSCTL') != 'POSCTL':
@@ -1066,6 +1092,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             return '等待遥控摇杆回中'
         return ''
 
+    # 测距交回状态：把当前能否交回及相关反馈发给其他节点。
     def _publish_range_handover_readiness(self, now):
         pub = getattr(self, 'range_handover_pub', None)
         s = getattr(self, 'wall', None)
@@ -1082,6 +1109,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             source_time=now.to_sec(), ready=not bool(reason), reason=reason,
             posctl_request_time=request[1] if request is not None and request[0] == identity else 0.))))
 
+    # 贴墙退出确认：检查本轮离墙流程是否给出了有效的退出反馈。
     def _wall_return_exit_ready(self, now):
         status = getattr(self, "wall", None)
         if (status is None or not is_fresh(getattr(self, "wall_at", None), self.status_timeout_s, now)
@@ -1099,6 +1127,7 @@ class FlightModeManagerNode(RCTakeoverManager):
                         and not status.fault_detected and not getattr(self, "fault_seen", False)))
 
 
+    # 锁定姿态后的交回：核对恢复是否稳定、飞控与遥控是否可用。
     def _captured_recovery_handover_ready(self, now):
         from px4_wall_ceiling_control.domain.geometry import rotate_vector
         from px4_wall_ceiling_control.domain.simple_recovery import attitude_within_margins
@@ -1114,6 +1143,7 @@ class FlightModeManagerNode(RCTakeoverManager):
         a = self.odom.twist.twist.angular
         return attitude_within_margins(tilt, math.sqrt(a.x*a.x+a.y*a.y+a.z*a.z))
 
+    # 最终交回检查：按当前任务和退出原因确认能否切回飞手模式。
     def _handover_ready(self, now):
         if self._captured_recovery():
             return self._captured_recovery_handover_ready(now)
@@ -1122,8 +1152,6 @@ class FlightModeManagerNode(RCTakeoverManager):
         if not self._wall_fusion_handover_ready(now):return False
         if getattr(self,"wall_approach_timeout_returning",False):
             return self._wall_timeout_handover_ready(now)
-        # A normal EXIT can be revoked while waiting for POSCTL. Read the live
-        # terminal status again here, including the service worker's recheck.
         if self._wall_return_requires_exit() and not self._wall_return_exit_ready(now):
             return False
         if (getattr(self,"selected_mode",None) == OperatorCommand.MODE_WALL and not self._wall_horizontal_ready(now,stable=True)):
@@ -1148,9 +1176,6 @@ class FlightModeManagerNode(RCTakeoverManager):
         if getattr(self, "selected_mode", None) == OperatorCommand.MODE_CEILING and not self._ceiling_position_ready(now):
             return False
         if getattr(self, "ceiling_approach_timeout_returning", False):
-            # This is an aborted approach, so there is no HOLD pressure baseline.
-            # Keep the FAULT stream until a live POSCTL response. Valid RC input
-            # is required, but descent speed/centering must not prevent return.
             return bool(
                 self._ceiling_approach_timeout_requested(now)
                 and self.flight is not None
@@ -1162,7 +1187,7 @@ class FlightModeManagerNode(RCTakeoverManager):
                 and self._rc_fresh(now)
             )
         if getattr(self, "ceiling_baro_handover_enabled", False) and self.selected_mode == OperatorCommand.MODE_CEILING:
-            return self._ceiling_baro_handover_ready(now)  # No legacy speed/settle fallback.
+            return self._ceiling_baro_handover_ready(now)
         orientation = self.odom.pose.pose.orientation
         roll, pitch, _yaw = euler_from_quaternion(
             (orientation.x, orientation.y, orientation.z, orientation.w)
@@ -1198,6 +1223,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             )
         )
 
+    # 任务完成反馈：跟踪吸顶或贴墙的退出状态，记录本轮是否完成。
     def _observe_completion(self, now):
         selected_owner = (
             1 if self.selected_mode == OperatorCommand.MODE_CEILING else 2
@@ -1249,9 +1275,6 @@ class FlightModeManagerNode(RCTakeoverManager):
                 self.recovery_seen = True
             if status.state == WallPerchStatus.STATE_EXIT:
                 if getattr(status, "fault_recovery_completed", False):
-                    # Safe leveling after ABORT authorizes a fault handback,
-                    # never a successful detach/recover result. Explicit flags
-                    # also cover a manager that missed intermediate samples.
                     self.fault_seen = True
                     self.completed = False
                     self.wall_fault_return_ready = True
@@ -1263,6 +1286,7 @@ class FlightModeManagerNode(RCTakeoverManager):
                       and not status.fault_detected and not self.fault_seen):
                     self.completed = True
 
+    # 离墙交回说明：根据本轮恢复结果生成交回进度提示。
     def _wall_return_reason(self, confirmed=False):
         if self._wall_range_mode() and not confirmed and not getattr(self, 'wall_fault_return_ready', False):
             return ('姿态已稳定，准备交回POSCTL；等待新鲜飞控模式确认' if self._captured_recovery()
@@ -1273,12 +1297,14 @@ class FlightModeManagerNode(RCTakeoverManager):
         result = "正常脱离及恢复完成，已交回" if confirmed else "正常脱离及恢复完成，准备交回"
         return result + self._pilot_mode()
 
+    # 贴墙接近中止：检查贴墙节点最近是否报告接近失败。
     def _wall_approach_aborted(self, now):
         return bool(self.selected_mode == OperatorCommand.MODE_WALL
                     and self.wall is not None and is_fresh(self.wall_at, self.status_timeout_s, now)
                     and self.wall.state == WallPerchStatus.STATE_ABORT
                     and str(self.wall.reason).startswith("approach front distance "))
 
+    # 贴墙翻转确认：从贴墙反馈判断翻转是否已经开始。
     def _wall_flip_started(self, now):
         return bool(
             self.wall is not None
@@ -1287,6 +1313,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             and self.wall.candidate_valid and not self.wall.fault_detected
         )
 
+    # 本轮切换请求：检查自动模式请求是否属于本轮接管且仍有效。
     def _current_offboard_request(self, monotonic_now):
         request = getattr(self, "offboard_request", None)
         return bool(
@@ -1296,6 +1323,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             and 0.0 <= monotonic_now - request[2] <= self.enter_timeout_s
         )
 
+    # 控制权等待超时：说明为什么还没有取得预期的输出控制权。
     def _acquire_failure_reason(self, now):
         if self.selected_mode == OperatorCommand.MODE_CEILING:
             status, received_at, label = self.ceiling, self.ceiling_at, "ceiling"
@@ -1310,6 +1338,7 @@ class FlightModeManagerNode(RCTakeoverManager):
         detail = str(getattr(status, "reason", "")).strip()
         return detail or "{} candidate did not request ownership".format(label)
 
+    # 模式切换申请：安排向飞控发送目标模式请求，控制重试节奏。
     def _request_mode(self, mode):
         if getattr(self, "rc_takeover_requested", False) and (
                 self.phase != "RC_TAKEOVER" or mode != self._pilot_mode()
@@ -1327,6 +1356,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             target=self._send_mode_request, args=(mode, getattr(self, "takeover_attempt", 0), self._wall_range_identity()), daemon=True
         ).start()
 
+    # 发送模式请求：重新检查本轮条件后调用飞控服务，并记录调用结果。
     def _send_mode_request(self, mode, attempt=None, range_identity=None):
         try:
             if mode == 'AUTO.LAND':
@@ -1374,19 +1404,13 @@ class FlightModeManagerNode(RCTakeoverManager):
                         return
                 elif self.phase != self.RETURNING or not self._handover_ready(rospy.Time.now()):
                     return
-            # Recheck immediately before the RPC as restoration status can change
-            # while this worker is waiting for MAVROS or another eligibility gate.
             if mode != 'OFFBOARD' and not self._wall_fusion_handover_ready(rospy.Time.now()):
                 return
             if attempt is not None and attempt != getattr(self, "takeover_attempt", 0):
-                return  # A canceled/previous attempt must not send a late mode change.
+                return
             if mode != "OFFBOARD" and self.phase == self.RETURNING:
                 if range_identity is not None and range_identity != self._wall_range_identity():
                     return
-                # A flight callback can arrive while this worker waits for the
-                # service, before the timer retires RETURNING. Never override a
-                # pilot-selected mode (or a disconnected/disarmed FCU) using
-                # still-fresh EXIT and output feedback from the old mode.
                 flight = self.flight
                 if (flight is None or not flight.connected or not flight.armed
                         or flight.mode.upper() != "OFFBOARD"
@@ -1402,7 +1426,6 @@ class FlightModeManagerNode(RCTakeoverManager):
                     return
                 self.range_posctl_request = (self._wall_range_identity(), rospy.Time.now().to_sec())
             if mode == 'POSCTL' and getattr(self, "selected_mode", None) == OperatorCommand.MODE_CEILING:
-                # Retain the first request epoch across retries, so heartbeats are not starved.
                 if getattr(self, "ceiling_posctl_request_at", None) is None:
                     self.ceiling_posctl_request_at = rospy.Time.now().to_sec()
             response = self.set_mode(request)
@@ -1411,7 +1434,6 @@ class FlightModeManagerNode(RCTakeoverManager):
             elif (mode != "OFFBOARD" and self.phase == self.CANCELING_ENTRY
                   and getattr(self, "offboard_exit_cleanup", False)
                   and (attempt is None or attempt == self.takeover_attempt)):
-                # mode_sent means submitted, not confirmed. Require NEW heartbeats.
                 self.cancel_entry_pilot_samples = 0
                 self.pilot_intent_request_at = time.monotonic()
         except (rospy.ROSException, rospy.ServiceException) as exc:
@@ -1421,6 +1443,7 @@ class FlightModeManagerNode(RCTakeoverManager):
                 self.last_offboard_finished_at = time.monotonic()
             self.request_in_flight = False
 
+    # 本轮状态清理：清除接管和交回记录，按需要进入待命或锁定状态。
     def _reset(self, lock=False, reason=None):
         self.entry_lock_reason = reason if lock else ""
         self.ceiling_detach_pending_at = None
@@ -1451,10 +1474,12 @@ class FlightModeManagerNode(RCTakeoverManager):
         self.ceiling_approach_timeout_returning = False
         self._set_phase(self.LOCKED if lock else self.IDLE, reason=reason)
 
+    # 贴墙降落标识：取出动作编号和轮次，用来核对降落反馈。
     def _wall_land_status_identity(self):
         s = getattr(self, 'wall', None)
         return (getattr(s, 'detach_range_maneuver_id', ''), getattr(s, 'detach_range_episode', 0))
 
+    # 贴墙故障降落检查：确认降落请求仍属于当前动作且仍然有效。
     def _wall_abort_land_live(self, now, attempt=None):
         s, flight = getattr(self, 'wall', None), getattr(self, 'flight', None)
         return bool(self.phase == 'WALL_LANDING'
@@ -1471,6 +1496,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             and is_fresh(self.flight_at, self.state_timeout_s, now)
             and is_fresh_source(flight.header.stamp, self.state_timeout_s, now, future_tolerance_s=0.))
 
+    # 贴墙故障降落：推进降落请求，并跟踪飞控对切换模式的反馈。
     def _tick_wall_abort_land(self, now):
         s = getattr(self, 'wall', None)
         identity = self._wall_land_status_identity()
@@ -1515,6 +1541,7 @@ class FlightModeManagerNode(RCTakeoverManager):
         self.phase_reason_pub.publish(String(data=self.phase_reason))
         return True
 
+    # 贴顶保持指令检查：检查离顶请求和保持阶段的控制反馈是否出现异常。
     def _ceiling_hold_command_fault(self, now):
         if not (getattr(self, 'ceiling_explicit_detach', False)
                 and self.phase == self.ACTIVE and self.selected_mode == OperatorCommand.MODE_CEILING):
@@ -1541,11 +1568,13 @@ class FlightModeManagerNode(RCTakeoverManager):
             return '脱离请求反馈在进入DETACH前丢失'
         return ''
 
+    # 吸顶降落标识：取出本轮故障降落的标识，避免混用不同轮次的反馈。
     def _ceiling_land_status_identity(self):
         if self.phase == 'CEILING_LANDING' and getattr(self, 'ceiling_local_land_fault', ''):
             return self.ceiling_local_land_id
         return getattr(getattr(self, 'ceiling', None), 'abort_maneuver_id', '')
 
+    # 吸顶故障降落检查：核对本轮降落条件和反馈是否仍然有效。
     def _ceiling_abort_land_live(self, now, attempt=None):
         s, flight = getattr(self, 'ceiling', None), getattr(self, 'flight', None)
         return bool(self.phase == 'CEILING_LANDING'
@@ -1563,6 +1592,7 @@ class FlightModeManagerNode(RCTakeoverManager):
             and is_fresh(self.flight_at, self.state_timeout_s, now)
             and is_fresh_source(flight.header.stamp, self.state_timeout_s, now, future_tolerance_s=0.))
 
+    # 吸顶故障降落：处理吸顶节点或模式管理器发现的故障，跟踪降落请求。
     def _tick_ceiling_abort_land(self, now, local_fault=''):
         s = getattr(self, 'ceiling', None)
         identity = self._ceiling_land_status_identity()
@@ -1591,7 +1621,7 @@ class FlightModeManagerNode(RCTakeoverManager):
         fresh = (flight is not None and is_fresh(self.flight_at, self.state_timeout_s, now)
                  and is_fresh_source(flight.header.stamp, self.state_timeout_s, now, future_tolerance_s=0.))
         if fresh and flight.connected and flight.mode.upper() == 'OFFBOARD':
-            self.ceiling_land_from_entry = False  # A later POSCTL change is a pilot override.
+            self.ceiling_land_from_entry = False
         if not fresh or not flight.connected:
             self.phase_reason = 'ABORT降落意图已锁存；飞控通信不可用，无法发送或确认AUTO.LAND；依靠PX4内部失联保护'
         elif not flight.armed:
@@ -1617,6 +1647,7 @@ class FlightModeManagerNode(RCTakeoverManager):
         self.phase_reason_pub.publish(String(data=self.phase_reason))
         return True
 
+    # 飞行模式主循环：每次定时检查接管、执行、取消或交回条件，推进当前阶段。
     def _on_timer(self, _event):
         now = rospy.Time.now()
         self._publish_range_handover_readiness(now)
@@ -1688,8 +1719,6 @@ class FlightModeManagerNode(RCTakeoverManager):
                 self._reset(lock=True, reason=self.wall.reason)
                 self.cancel_pub.publish(String(data="cancel"))
             elif flight_fresh and flight_mode == "OFFBOARD":
-                # Recognize this attempt's handover despite delayed phase feedback.
-                # An unrelated/stale OFFBOARD change must never start a flip.
                 if (self._current_offboard_request(monotonic_now)
                     and self._preflight_ready(now, self.selected_mode)
                     and self._stream_ready(now)):
@@ -1708,8 +1737,6 @@ class FlightModeManagerNode(RCTakeoverManager):
                 self._reset(lock=True, reason="手动接近等待超时，贴墙请求已取消；仍由飞手控制 ALTCTL")
                 self.cancel_pub.publish(String(data="cancel"))
             else:
-                # Warm the OFFBOARD stream while the pilot approaches in ALTCTL.
-                # Distance changes do not restart this independent stream timer.
                 if not self._stream_ready(now):
                     self.stream_since = None
                 elif self.stream_since is None:

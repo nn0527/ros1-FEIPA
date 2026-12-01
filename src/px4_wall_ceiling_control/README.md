@@ -133,4 +133,10 @@ should not acquire additional deployment-specific topic names.
 ## 一键遥控器接管
 
 支持 ABORT 中从实测姿态平滑跟随遥控器，再交回原 ALTCTL / POSCTL。
-页面按钮与终端入口见 [rc.md](docs/rc.md)。
+[rc_takeover.py](scripts/02operator/rc_takeover.py) 是可选的终端工具。运行以下命令会向 `/attachment/rc_takeover` 申请接管，实际交接由后台节点完成。
+
+```bash
+rosrun px4_wall_ceiling_control rc_takeover.py
+```
+
+当前测试台没有独立的“遥控器接管”按钮。吸顶页面的“确认交回 POSCTL”用于离顶并恢复稳定后确认交回定点模式，发送的是 `ceiling_handover` 请求。详见[测试台说明](docs/console.md)。

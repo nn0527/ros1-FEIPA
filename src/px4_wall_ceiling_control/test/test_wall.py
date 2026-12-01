@@ -5952,7 +5952,7 @@ def _flight_handover_cases():
 
     def load_script(name):
         path = os.path.abspath(
-            os.path.join(os.path.dirname(__file__), "..", "scripts", "operator", name + ".py")
+            os.path.join(os.path.dirname(__file__), "..", "scripts", "02operator", name + ".py")
         )
         spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
@@ -11854,7 +11854,7 @@ def _rc_startup_business_stop_cases():
     ROOT = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(ROOT / "src"))
     from px4_wall_ceiling_control.wall_console import ConsoleState
-    spec = importlib.util.spec_from_file_location("business_stop_backend", str(ROOT / "scripts/operator/wall_console_server.py"))
+    spec = importlib.util.spec_from_file_location("business_stop_backend", str(ROOT / "scripts/02operator/wall_console_server.py"))
     server = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server)
 
@@ -12658,7 +12658,7 @@ def _rc_wall_toggle_cases():
     from px4_wall_ceiling_control.msg import OperatorCommand as Op, WallPerchStatus as Wall, CeilingAttachmentStatus as Ceiling
     from px4_wall_ceiling_control.domain.momentary_switch import MomentarySwitch, ThreePositionSelector
 
-    path = pathlib.Path(__file__).resolve().parents[1] / 'scripts/operator/terminal_operator_node.py'
+    path = pathlib.Path(__file__).resolve().parents[1] / 'scripts/02operator/terminal_operator_node.py'
     spec = importlib.util.spec_from_file_location('ch12_terminal', str(path))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -14476,7 +14476,7 @@ def _ros_master_startup_cases():
 
     ROOT = pathlib.Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(ROOT / 'src'))
-    spec = importlib.util.spec_from_file_location('startup_server', str(ROOT / 'scripts/operator/wall_console_server.py'))
+    spec = importlib.util.spec_from_file_location('startup_server', str(ROOT / 'scripts/02operator/wall_console_server.py'))
     server = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server)
 
@@ -15039,7 +15039,7 @@ def _stop_registration_cleanup_cases():
 
     ROOT = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(ROOT / 'src'))
-    spec = importlib.util.spec_from_file_location('stop_cleanup_server', ROOT / 'scripts/operator/wall_console_server.py')
+    spec = importlib.util.spec_from_file_location('stop_cleanup_server', ROOT / 'scripts/02operator/wall_console_server.py')
     server = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server)
 
@@ -15517,7 +15517,7 @@ def _wall_console_cases():
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
     from px4_wall_ceiling_control.wall_console import ConsoleState, DEFAULT_CONFIG, LEGACY_PORTS, launch_arguments, validate_config
 
-    server_path = pathlib.Path(__file__).resolve().parents[1] / "scripts/operator/wall_console_server.py"
+    server_path = pathlib.Path(__file__).resolve().parents[1] / "scripts/02operator/wall_console_server.py"
     spec = importlib.util.spec_from_file_location("wall_console_server", str(server_path))
     server = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server)

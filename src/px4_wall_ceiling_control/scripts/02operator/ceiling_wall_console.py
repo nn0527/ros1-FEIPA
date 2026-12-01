@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the unified test console from a source checkout, without sourcing ROS."""
+# 网页测试台入口：加载统一控制台服务，打开测试页面所需的功能由服务模块提供。
 from pathlib import Path
 import sys
 

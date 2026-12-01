@@ -7,8 +7,8 @@
 本包**不解锁、不起飞、不自动降落**（吸顶中止分支除外，见 [ceiling](ceiling.md)）。
 
 - 生产入口：`launch/system/attachment_terminal_flight.launch`，`flight_enabled` 默认 `false`
-- 操作门：`scripts/operator/terminal_operator_node.py`
-- 模式交接：`scripts/operator/flight_mode_manager_node.py`
+- 操作门：`scripts/02operator/terminal_operator_node.py`
+- 模式交接：`scripts/02operator/flight_mode_manager_node.py`
 
 ## 1. 启动
 
@@ -148,8 +148,8 @@ launch 覆盖参数，分别来自三个 YAML（当前吸顶 0.90、侧吸 0.85�
 | 层 | 文件 | 责任 |
 |---|---|---|
 | 传感器 | `scripts/sensors/lidar_distance_node.py`、`sensor_range_manager_node.py` | 两路独立解码、量测有效性与超时 |
-| 操作指令 | `scripts/operator/terminal_operator_node.py` | 命令→持续 `OperatorCommand`，脱离脉冲送入对应状态机 |
-| 模式交接 | `scripts/operator/flight_mode_manager_node.py` | 预发送 1.5 s、请求 OFFBOARD、正常脱离后请求目标模式 |
+| 操作指令 | `scripts/02operator/terminal_operator_node.py` | 命令→持续 `OperatorCommand`，脱离脉冲送入对应状态机 |
+| 模式交接 | `scripts/02operator/flight_mode_manager_node.py` | 预发送 1.5 s、请求 OFFBOARD、正常脱离后请求目标模式 |
 | 吸顶决策 | `scripts/decisions/ceiling_attachment_decision_node.py` | 接近、触顶、保持、脱离与安全分离确认 |
 | 侧吸决策 | `scripts/decisions/wall_perch_decision_node.py` | 前距捕获、翻转、侧贴、脱离旋转与恢复 |
 | 输出仲裁 | `scripts/outputs/attachment_output_mux_node.py`、`src/.../domain/owner_arbiter.py` | 唯一 MAVROS 发布者、互斥 owner、限幅与新鲜度 |

@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Ceiling attachment state machine adapted from the reference PX4 module.
-
-The shared two-sensor range arbiter feeds this decision. MAVROS translation belongs downstream in
-``attachment_output_mux_node.py`` in the unified runtime chain.
-"""
 
 import math
 
@@ -41,6 +36,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         CeilingAttachmentStatus.STATE_ABORT: "ABORT",
     }
 
+    # 吸顶节点设置：读取参数，准备接收传感器和操作指令，并定时计算吸顶动作。
     def __init__(self):
         self.contact_distance_m = float(rospy.get_param("~contact_distance_m", 0.10))
         self.target_compression_m = float(
@@ -271,18 +267,19 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             rospy.Duration(1.0 / max(publish_rate_hz, 2.0)), self._on_timer
         )
 
+    # 压紧后的顶距：从刚接触时的距离减去想压进去的长度，最小取零。
     def _compressed_target_distance(self):
         return max(0.0, self.contact_distance_m - self.target_compression_m)
 
+    # 贴顶保持推力：取配置的保持推力，同时限制在允许的最大值以内。
     def _surface_hold_thrust(self):
         return min(self.surface_hold_thrust, self.max_thrust)
 
+    # 压顶推力：根据顶距逐步加力或回到保持推力，限制每次调整的幅度。
     def _attach_thrust(self, dt):
-        """Increase ceiling pressure until the range reaches its stable band."""
         if self._contact_pressure_requested(rospy.Time.now()):
             self.attach_thrust_command = self._surface_hold_thrust()
             return self.attach_thrust_command
-        # Keep the arriving support command, then change pressure gradually.
         upper = min(self.attach_max_thrust, self.max_thrust)
         lower = min(self._surface_hold_thrust(), self.attach_entry_thrust)
         thrust = clamp(self.attach_thrust_command, lower, upper)
@@ -298,10 +295,12 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         self.attach_thrust_command = thrust
         return thrust
 
+    # 顶部雷达入口：收到一条顶距消息后，交给读数处理函数。
     @locked_ceiling_callback
     def _on_range(self, message):
         self._accept_range_sample(message)
 
+    # 顶距读数：检查这条测量能否使用，更新平滑后的距离和接触记录。
     def _accept_range_sample(self, message):
         if not is_valid_range(message):
             self.range_received_at = None
@@ -321,8 +320,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             )
         if reset_filter:
             self.hold_sample_at = None
-        # Keep a qualifying frame until the decision timer consumes it or it
-        # expires. A later frame in the same callback burst cannot hide it.
         if message.range <= self.wall_contact_distance_m + 1.0e-7:
             self.hold_sample_at = now
         (
@@ -335,25 +332,31 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             self.stable_detected_at,
         )
 
+    # 顶部雷达状态：雷达报告无效时，清掉顶距和接触记录的有效时间。
     @locked_ceiling_callback
     def _on_sensor_health(self, message):
         if not message.ceiling_valid:
             self.range_received_at = None
             self.hold_sample_at = None
 
+    # 下视测距开关：查看离顶时是否使用光流模块的对地距离。
     def _flow_height_enabled(self):
         return bool(getattr(self, "detach_flow_height_enabled", False))
 
+    # 飞控高度开关：查看离顶时是否使用飞控估算的高度，优先使用已启用的下视测距。
     def _fused_height_enabled(self):
         return bool(getattr(self, "detach_fused_height_enabled", False)) and not self._flow_height_enabled()
 
+    # 高度交接开关：检查是否启用了用高度判断何时交回控制的方式。
     def _height_handover_enabled(self):
         return self._flow_height_enabled() or self._fused_height_enabled() or self._baro_enabled()
 
+    # 气压高度开关：检查当前是否选用气压来判断离顶后的高度变化。
     def _baro_enabled(self):
         return (bool(getattr(self, "detach_baro_height_enabled", False))
                 and not self._flow_height_enabled() and not self._fused_height_enabled())
 
+    # 下视高度记录：清空上次留下的测距和计时数据，准备重新记录。
     def _reset_flow_height_state(self):
         self.hold_flow_height_m = None
         self.flow_height_valid_m = None
@@ -362,6 +365,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         self.flow_height_observed_stamp = None
         self.flow_height_glitch_active = False
 
+    # 对地高度：检查下视测距和姿态，算出飞机离地面的竖直高度。
     def _flow_absolute_height(self, now):
         if (not getattr(self, "motion_enabled", False) or getattr(self, "motion_fatal", "")
                 or self._ceiling_feedback_error(now)):
@@ -406,12 +410,14 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             return None
         return self.flow_height_valid_m
 
+    # 飞控估算高度：反馈可用时，从里程计取出飞机的竖直位置。
     def _fused_absolute_height(self, now):
         if (not getattr(self, 'motion_enabled', False) or getattr(self, 'motion_fatal', '')
                 or self._ceiling_feedback_error(now)):
             return None
         return float(self.odom.pose.pose.position.z)
 
+    # 贴顶高度基准：记下当前选用的高度读数，供离顶时比较。
     def _capture_fused_height_reference(self, now):
         if self._flow_height_enabled() and self.hold_flow_height_m is None:
             self.hold_flow_height_m = self._flow_absolute_height(now)
@@ -419,10 +425,12 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             self.hold_fused_height_m = self._fused_absolute_height(now)
 
 
+    # 气压读数时效：检查是否收到过气压，以及上一次读数是否超时。
     def _baro_fresh(self, now):
         return (is_fresh(self.baro_received_at, self.baro_timeout_s, now)
                 and self.baro_pressure_pa is not None)
 
+    # 气压消息：检查新读数并更新气压记录，供计算高度变化使用。
     @locked_ceiling_callback
     def _on_pressure(self, message):
         if getattr(self, "motion_enabled", False):
@@ -434,8 +442,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
                 return
             self.motion_pressure_source = message.header.stamp
         p = message.fluid_pressure
-        # ROS1 MAVROS HIGHRES_IMU can publish hPa despite FluidPressure's Pa contract.
-        # Disjoint atmospheric bands normalize either representation before ratio calculations.
         if math.isfinite(p) and 600.0 <= p <= 1200.0:
             p *= 100.0
         if not math.isfinite(p) or not 60000.0 <= p <= 120000.0:
@@ -444,17 +450,17 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         self.baro_pressure_pa = p
         self.baro_received_at = rospy.Time.now()
         if self._height_handover_enabled() and self.state == CeilingAttachmentStatus.STATE_SURFACE_HOLD and self.hold_pressure_pa is None:
-            # Capture the first fresh sample in HOLD if entry had no pressure.
-            # This reference is frozen through HOLD and DETACH.
             self.hold_pressure_pa = p
             rospy.loginfo("Ceiling hold barometer reference captured: %.3f Pa", p)
 
+    # 里程计消息：接收飞机的位置、姿态和速度，并记录收到消息的时间。
     @locked_ceiling_callback
     def _on_odom(self, message):
         self._motion_observe_odom(message)
         self.odom = message
         self.odom_received_at = rospy.Time.now()
 
+    # 飞控状态：记录飞控发来的状态，供吸顶和交回控制时检查。
     @locked_ceiling_callback
     def _on_state(self, message):
         if getattr(self, "motion_enabled", False):
@@ -466,6 +472,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         self.flight_state = message
         self.flight_state_received_at = rospy.Time.now()
 
+    # 操作指令：记下操作者选择的模式和指令到达时间。
     @locked_ceiling_callback
     def _on_operator(self, message):
         if (message.mode == OperatorCommand.MODE_CEILING
@@ -474,6 +481,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         self.operator = message
         self.operator_received_at = rospy.Time.now()
 
+    # 离顶请求：收到脱离指令时，记录本轮是否要离开天花板。
     @locked_ceiling_callback
     def _on_detach(self, message):
         if message.data:
@@ -483,6 +491,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
                     return
             self.detach_requested = True
 
+    # 机身倾角：把姿态四元数换算成横滚角和俯仰角。
     @staticmethod
     def _roll_pitch_from_quaternion(quaternion):
         roll, pitch, _yaw = euler_from_quaternion(
@@ -490,9 +499,11 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         )
         return roll, pitch
 
+    # 当前阶段用时：算出从进入这个阶段到现在过了多少秒。
     def _state_age_s(self, now):
         return max(0.0, (now - self.state_entered_at).to_sec())
 
+    # 吸顶请求：检查最近的操作指令是否选择了吸顶并允许控制。
     def _mode_requested(self, now):
         return bool(
             is_fresh(self.operator_received_at, self.operator_timeout_s, now)
@@ -501,22 +512,27 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             and self.operator.enable_control
         )
 
+    # 吸顶准备请求：沿用吸顶模式检查，判断操作者是否仍要求启动本轮动作。
     def _arm_requested(self, now):
         return self._mode_requested(now)
 
+    # 顶距时效：检查顶部雷达是否有可用的平滑读数，以及读数是否超时。
     def _top_range_fresh(self, now):
         return (is_fresh(self.range_received_at, self.range_timeout_s, now)
                 and self.distance_filtered_m is not None)
 
+    # 当前顶距来源：根据接近阶段选择实测或估算顶距，检查它是否仍可用。
     def _range_fresh(self, now):
         if not self._flow_approach_active() or self._attach_confirmed(now):
             return self._top_range_fresh(now)
         return (self.approach_estimated_distance_m is not None
                 and not self.approach_flow_error and self._approach_flow_height(now) is not None)
 
+    # 里程计时效：检查上次收到飞行姿态和速度到现在过了多久。
     def _odom_fresh(self, now):
         return is_fresh(self.odom_received_at, self.odom_timeout_s, now)
 
+    # 飞控准入：检查飞控状态是否及时，以及是否满足当前动作的飞行条件。
     def _flight_ready(self, now):
         if not is_fresh(
             self.flight_state_received_at, self.state_timeout_s, now
@@ -530,6 +546,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             return False
         return True
 
+    # 吸顶阶段切换：记录进入新阶段的时间和原因，准备这一阶段要用的数据。
     def _enter_state(self, new_state, now, reason):
         if self.state == new_state:
             self.last_reason = reason
@@ -563,7 +580,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             )
         if new_state == CeilingAttachmentStatus.STATE_CEILING_ARMED:
             self.owner_acquire_started_at = now
-            # Never reuse a receipt from a previous attempt.
             self.motion_owner = self.motion_owner_at = None
         elif new_state == CeilingAttachmentStatus.STATE_NORMAL_FLIGHT:
             self.owner_acquire_started_at = None
@@ -606,7 +622,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         if new_state == CeilingAttachmentStatus.STATE_CEILING_ARMED:
             distance = self._approach_vertical_distance(now)
             height = self._approach_flow_height(now)
-            # Entry gate checks both streams before ownership is acquired.
             if distance is None or height is None:
                 self.motion_fatal = '无法建立顶部/朝下光流高度基准'
                 return
@@ -618,7 +633,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             self.approach_started_at = now
             self.approach_start_z = self.odom.pose.pose.position.z
             self.approach_ascent_limit_m = min(self.approach_max_ascent_m, distance+.30)
-            # A conservative mean climb rate allows low starts without removing the watchdog.
             self.approach_budget_s = min(self.approach_max_duration_s, max(self.approach_timeout_s,
                 distance/(.5*self.approach_speed_mps)+self.attach_control_timeout_s+5.))
             self.approach_range_lost_at = None
@@ -650,15 +664,15 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         ):
             self.rearm_required = True
 
+    # 倾斜故障：根据当前姿态判断飞机是否倾斜过大。
     def _tilt_fault(self, now):
         if not self._odom_fresh(now) or self.odom is None or not odometry_is_finite(self.odom):
             return False
         roll, pitch = self._roll_pitch_from_quaternion(self.odom.pose.pose.orientation)
         return abs(roll) > self.max_roll_rad or abs(pitch) > self.max_pitch_rad
 
+    # 贴顶接触：根据顶距判断飞机是否已经离开接触位置。
     def _contact_lost(self):
-        # The console enters HOLD on one raw frame; pre-contact filter history
-        # must not immediately undo that transition as a false loss of contact.
         distance = (self.range_message.range
                     if self.range_message is not None else self.distance_filtered_m)
         return bool(
@@ -667,32 +681,32 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             > self.contact_distance_m + self.lost_contact_margin_m
         )
 
+    # 连续计时起点：条件首次满足时记下时间，中途失效就重新计时。
     @staticmethod
     def _record_hold_sample(condition, now, since):
         return record_hold_sample(condition, now, since)
 
+    # 连续读数检查：用第一条和最近一条有效读数的时间判断条件是否保持够久。
     @staticmethod
     def _held_samples(fresh, since, last_sample_at, duration):
         return held_samples(fresh, since, last_sample_at, duration)
 
+    # 吸顶启动条件：检查顶距和下视高度是否可用，需要配对时再核对两者的时间。
     def _activation_ready(self, now):
         if not self._flow_approach_active():
             if (self._approach_flow_height(now) is None or self.range_received_at is None
                     or abs((self.range_received_at-self.motion_flow.header.stamp).to_sec()) > self.approach_flow_sync_s):
                 return False
-        return self._range_fresh(now)  # Any valid measured ceiling distance, not a 1 m gate.
+        return self._range_fresh(now)
 
+    # 下视测距接近：检查当前阶段是否正在用已记录的高度基准估算剩余顶距。
     def _flow_approach_active(self):
         return (self.approach_flow_reference is not None
                 and self.state in (CeilingAttachmentStatus.STATE_CEILING_ARMED,
                                    CeilingAttachmentStatus.STATE_APPROACH))
 
+    # 接近时的对地高度：根据机身倾角，把朝下量到的距离换算成竖直高度。
     def _approach_flow_height(self, now):
-        """Downward body-z range projected onto ENU up over a fixed flat floor.
-
-        Source replay/age/quality and odometry/estimator checks stay mandatory.
-        MAVLink's range age is independent of the optical-flow message age.
-        """
         if self._ceiling_feedback_error(now):
             return None
         f = self.motion_flow
@@ -706,6 +720,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             return None
         return f.distance*up
 
+    # 剩余顶距估算：用起始顶距减去已上升的高度，读数突变时记录故障。
     def _update_approach_flow_range(self, now):
         if not self._flow_approach_active() or self._attach_confirmed(now):
             return
@@ -715,7 +730,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             return
         source = self.motion_flow.header.stamp
         if source == self.approach_flow_sample:
-            return  # A timer tick must never refresh a measurement or confirm contact.
+            return
         if self.approach_flow_last_height is not None:
             dt = (source-self.approach_flow_sample).to_sec()
             if dt <= 0 or abs(height-self.approach_flow_last_height) > .25+2.*dt:
@@ -734,16 +749,17 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         self.approach_flow_sample = source
         self.approach_flow_last_height = height
 
+    # 正上方的距离：根据当前阶段，取估算顶距或把顶部雷达读数换成竖直距离。
     def _approach_vertical_distance(self, now):
         if self._flow_approach_active() and not self._attach_confirmed(now):
             return self.approach_estimated_distance_m if self._range_fresh(now) else None
         if not self._top_range_fresh(now) or self.range_message is None or self.odom is None:
             return None
-        # Use the nearer raw/filtered range to avoid LPF lag while closing.
         q = self.odom.pose.pose.orientation
         up = rotate_vector((q.x, q.y, q.z, q.w), (0., 0., 1.))[2]
         return max(0., min(self.range_message.range, self.distance_filtered_m)*clamp(up, 0., 1.))
 
+    # 接近速度：按剩余顶距给出上升速度，接触已确认或反馈不可用时取零。
     def _closed_loop_approach_velocity(self, now):
         if self._attach_confirmed(now):
             return 0.
@@ -754,6 +770,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         braking = math.sqrt(2.*self.motion_settings.vertical_target_acceleration_mps2*remaining)
         return min(self.approach_speed_mps, self.approach_distance_kp*remaining, braking)
 
+    # 接近故障：检查上升过程中的测量和运动限制，给出触发故障的原因。
     def _closed_loop_approach_fault(self, now):
         monitored = (CeilingAttachmentStatus.STATE_CEILING_ARMED,
                      CeilingAttachmentStatus.STATE_APPROACH,
@@ -776,14 +793,15 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
                         else 'ceiling lidar range lost during contact or hold')
         return ''
 
+    # 贴顶保持推力请求：实测顶距进入接触范围时，检查是否可以开始使用保持推力。
     def _contact_pressure_requested(self, now):
-        """A fresh in-range sample directly selects HOLD pressure before HOLD state."""
         return bool(self.state in (CeilingAttachmentStatus.STATE_APPROACH, CeilingAttachmentStatus.STATE_ATTACH_CONTROL)
             and self._top_range_fresh(now) and self.range_message is not None
             and math.isfinite(self.range_message.range) and 0. < self.range_message.range <= self.wall_contact_distance_m+1e-7
             and self.motion_ready and not self.motion_paused and not self.motion_fatal
             and self._flight_ready(now))
 
+    # 稳定贴顶检查：结合顶距、姿态和运动反馈，判断是否达到接触要求。
     def _closed_loop_contact_ready(self, now):
         ready = (self._range_fresh(now) and self._odom_fresh(now)
                  and self.motion_ready and not self.motion_paused and not self.motion_fatal
@@ -800,7 +818,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         if not ready:
             self.contact_stable_since = self.contact_stable_last = None
             return False
-        # Both range and odometry must advance; repeated timer ticks cannot confirm contact.
         sample = min(self.range_received_at, self.odom_received_at)
         if sample != self.contact_processed_sample:
             self.contact_processed_sample = sample
@@ -808,6 +825,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
                 True, sample, self.contact_stable_since)
         return self._held_samples(True, self.contact_stable_since, self.contact_stable_last, self.stable_time_s)
 
+    # 离顶高度反馈：按当前配置取得高度读数，供脱离和恢复阶段使用。
     def _height_feedback(self, now):
         if self._flow_height_enabled():
             z = self._flow_absolute_height(now)
@@ -818,13 +836,13 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         if self._baro_enabled():
             if not self._baro_fresh(now) or self.hold_pressure_pa is None:
                 return None
-            # Standard-atmosphere pressure ratio gives height relative to HOLD.
             return 44330.0 * (1.0 - (self.baro_pressure_pa / self.hold_pressure_pa) ** 0.190294957)
         if not self._odom_fresh(now) or self.odom is None:
             return None
         z = self.odom.pose.pose.position.z
         return z if math.isfinite(z) else None
 
+    # 离顶距离检查：对照离顶前后的高度，判断飞机是否已经下降到要求的位置。
     def _detach_height_ready(self, now):
         z = self._height_feedback(now)
         if z is None or self.detach_start_height_m is None:
@@ -865,9 +883,11 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
                 condition, self.odom_received_at, self.detach_height_since)
         return self._held_samples(True, self.detach_height_since, self.detach_height_last_sample_at, self.detach_height_hold_s)
 
+    # 贴顶确认：检查顶部雷达读数和最近一次接触记录是否都还有效。
     def _attach_confirmed(self, now):
         return self._top_range_fresh(now) and is_fresh(self.hold_sample_at, self.range_timeout_s, now)
 
+    # 顶距稳定时间：检查顶距是否连续稳定了足够久，读数过期就清除计时。
     def _distance_stable(self, now):
         fresh = self._range_fresh(now)
         if not fresh:
@@ -880,10 +900,12 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             self.stable_time_s,
         )
 
+    # 故障降落分支：判断当前中止状态是否需要走降落流程。
     def _landing_abort(self):
         return (self.state == CeilingAttachmentStatus.STATE_ABORT
                 and (getattr(self, "hold_timed_out", False) or getattr(self, "abort_land_on_fault", False)))
 
+    # 吸顶控制权：检查本轮申请之后，输出节点是否刚刚确认由吸顶节点控制。
     def _ceiling_owner_confirmed(self, now):
         started = self.owner_acquire_started_at
         return bool(started is not None
@@ -891,6 +913,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
                     and self.motion_owner_at is not None and self.motion_owner_at > started
                     and is_fresh(self.motion_owner_at, .3, now))
 
+    # 吸顶流程：根据指令和反馈决定继续接近、贴顶、离顶、恢复悬停或中止。
     def _update_state_machine(self, now):
         if self.state == CeilingAttachmentStatus.STATE_ABORT:
             flight = self.flight_state
@@ -906,8 +929,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
                                   "PX4已上锁，结束顶吸中止：{}".format(self.last_reason))
                 return
             if self._landing_abort():
-                return  # Keep the landing request latched through mode handover.
-        # Safety faults outrank detach/CH12, including faults during OFFBOARD entry.
+                return
         if getattr(self, 'abort_land_on_fault', False):
             critical = (self.state not in (CeilingAttachmentStatus.STATE_NORMAL_FLIGHT, CeilingAttachmentStatus.STATE_ABORT)
                         or (not self.rearm_required and self._mode_requested(now) and getattr(self, 'motion_manager_phase', '') in ('ENTERING', 'ACTIVE')))
@@ -917,7 +939,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
                     self.fault_count += 1
                     self._enter_state(CeilingAttachmentStatus.STATE_ABORT, now, fault)
                     return
-        # This deadline is independent of range waits and paused state age.
         if (self.state == CeilingAttachmentStatus.STATE_CEILING_ARMED
                 and self.owner_acquire_started_at is not None
                 and (now-self.owner_acquire_started_at).to_sec() >= self.owner_acquire_timeout_s):
@@ -931,8 +952,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             self.approach_timed_out = 'time budget' in ascent_fault
             self._enter_state(CeilingAttachmentStatus.STATE_ABORT, now, ascent_fault)
             return
-        # A normal detach/cancel accepted on this tick has priority. Once DETACH
-        # starts its own timeout/recovery applies, never the HOLD watchdog.
         if (self.state == CeilingAttachmentStatus.STATE_SURFACE_HOLD
                 and self.hold_timeout_s > 0
                 and self._state_age_s(now) > self.hold_timeout_s
@@ -1005,7 +1024,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
                     CeilingAttachmentStatus.STATE_CEILING_ARMED,
                     CeilingAttachmentStatus.STATE_APPROACH,
                     CeilingAttachmentStatus.STATE_ATTACH_CONTROL)):
-            return  # Wait without advancing contact confirmation or timeout.
+            return
 
         if self.state == CeilingAttachmentStatus.STATE_NORMAL_FLIGHT:
             if not mode_requested:
@@ -1167,8 +1186,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         elif self.state == CeilingAttachmentStatus.STATE_ABORT:
             if self._landing_abort():
                 return
-            # Never resume a maneuver from a recovered input stream. The pilot
-            # must first release the ceiling switch and take over/re-arm.
             timeout_handover_confirmed = (not getattr(self, "approach_timed_out", False) and not getattr(self, "motion_enabled", False)) or bool(
                 self.flight_state is not None
                 and is_fresh(self.flight_state_received_at, self.state_timeout_s, now)
@@ -1182,6 +1199,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
                     "abort acknowledged by switch release",
                 )
 
+    # 离顶推力：根据目标下降速度和实际升降速度计算推力，限制离顶时的推力范围。
     def _detach_thrust(self, dt):
         z = self._height_feedback(rospy.Time.now())
         if z is None or self.detach_start_height_m is None:
@@ -1197,6 +1215,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         thrust = self.hover_thrust + self.detach_velocity_kp*(target_vz-vz)
         return -clamp(thrust, self.detach_min_thrust, min(self.max_thrust, self.hover_thrust+0.08))
 
+    # 吸顶状态消息：整理当前阶段、测量值、控制目标和原因，供其他节点读取。
     def _build_status(self, now, dt):
         status = CeilingAttachmentStatus()
         status.header.stamp = now
@@ -1235,9 +1254,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         status.detach_height_ready = self._detach_height_ready(now) if self.state in (CeilingAttachmentStatus.STATE_DETACH, CeilingAttachmentStatus.STATE_RECOVERY_HOVER) else False
         status.state = self.state
         status.state_name = self.STATE_NAMES[self.state]
-        # Keep ownership through controlled detach/recovery even if the
-        # operator releases ceiling mode.  Releasing output immediately while
-        # still attached would leave PX4 with the previous thrust setpoint.
         status.enabled = self.state in (
             CeilingAttachmentStatus.STATE_CEILING_ARMED,
             CeilingAttachmentStatus.STATE_APPROACH,
@@ -1326,8 +1342,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
             status.attitude_setpoint_valid = True
             status.attitude_setpoint = self.q_hover
         elif status.abort_land_requested:
-            # Keep contact support thrust only if abort originated from attached contact;
-            # free-flight aborts use hover support so they never push back into the ceiling.
             if getattr(self, "abort_from_contact", False):
                 abort_thrust = self._surface_hold_thrust()
             else:
@@ -1396,6 +1410,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         status.vertical_proportional_thrust = self.motion_settings.vertical_speed_kp*(self.motion_last_target_vz-vz) if pi_active else 0.
         return status
 
+    # 吸顶候选指令：把本轮目标和控制权请求装成一条消息，交给输出节点选择。
     def _build_control_candidate(self, status):
         candidate = AttachmentControlCandidate()
         candidate.header = status.header
@@ -1418,8 +1433,6 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         if status.attitude_setpoint_valid and math.isfinite(status.thrust_body_z_normalized):
             candidate.kind = AttachmentControlCandidate.KIND_ATTITUDE_THRUST
             candidate.attitude_setpoint = status.attitude_setpoint
-            # Ceiling status preserves the PX4 reference's negative body-z
-            # convention. The shared candidate uses MAVROS-positive thrust.
             candidate.thrust_normalized = -status.thrust_body_z_normalized
         else:
             candidate.kind = AttachmentControlCandidate.KIND_NONE
@@ -1439,6 +1452,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         )
         return candidate
 
+    # 吸顶定时更新：到时间后推进吸顶流程，并发布本轮状态和候选指令。
     @locked_ceiling_callback
     def _on_timer(self, _event):
         now = rospy.Time.now()

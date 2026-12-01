@@ -4,7 +4,7 @@
 飞行程序。真实链路复用 `wall_console.py`、`wall_console_server.py` 与 `shared_bridge.py`。
 
 - 页面与登录：`web/ceiling_wall_console/`
-- 启动入口：`scripts/operator/ceiling_wall_console.py`
+- 启动入口：`scripts/02operator/ceiling_wall_console.py`
 - HTTP/会话/连接/模拟：`src/px4_wall_ceiling_control/ceiling_wall_console/`
 - 系统服务：`config/systemd/ceiling_wall_console.service`
 - 测试：`test/test_ceiling.py`
@@ -15,7 +15,7 @@
 `Start-CeilingWallConsole.cmd`（Windows，需 Python 3.8+），或运行：
 
 ```sh
-python3 -B src/px4_wall_ceiling_control/scripts/operator/ceiling_wall_console.py \
+python3 -B src/px4_wall_ceiling_control/scripts/02operator/ceiling_wall_console.py \
   --bridge mock --port 8791 --open-browser
 ```
 
@@ -37,7 +37,7 @@ python3 -B src/px4_wall_ceiling_control/scripts/operator/ceiling_wall_console.py
 发送解锁、起飞或飞行动作。
 
 ```sh
-python3 -B /home/pi/ros_ws/src/px4_wall_ceiling_control/scripts/operator/ceiling_wall_console.py \
+python3 -B /home/pi/ros_ws/src/px4_wall_ceiling_control/scripts/02operator/ceiling_wall_console.py \
   --bridge local --port 8790 --public-host 192.168.2.20
 ```
 
@@ -94,7 +94,7 @@ python3 -B /home/pi/ros_ws/src/px4_wall_ceiling_control/scripts/operator/ceiling
 | 内容 | 包内路径 |
 |---|---|
 | 页面、登录与 IP 选择器 | `web/ceiling_wall_console/` |
-| 启动入口 | `scripts/operator/ceiling_wall_console.py` |
+| 启动入口 | `scripts/02operator/ceiling_wall_console.py` |
 | HTTP、会话、连接与模拟 | `src/px4_wall_ceiling_control/ceiling_wall_console/` |
 | 用户服务 | `config/systemd/ceiling_wall_console.service` |
 | HTTP 与离线回归 | `test/test_ceiling.py` |

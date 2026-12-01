@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""ROS/MAVROS decision port of the reference PX4 wall_perch state machine."""
 
 import math
 import threading
@@ -66,6 +65,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         WallPerchStatus.STATE_ABORT: "ABORT",
     }
 
+    # 贴墙节点设置：读取控制参数，接收雷达、飞控和操作指令，准备定时更新动作。
     def __init__(self):
         self.feedback_lock = threading.RLock()
         install_kill_guard(self, rospy, String)
@@ -104,8 +104,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         self.top_contact_distance_m = float(
             rospy.get_param("~top_contact_distance_m", 0.05)
         )
-        # Retained for the legacy top-frame diagnostic only. HOLD admission
-        # uses completed trajectory + measured pitch, without top feedback.
         self.hold_entry_top_distance_check_enabled = bool(
             rospy.get_param("~hold_entry_top_distance_check_enabled", False)
         )
@@ -132,15 +130,11 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         self.wall_pressure_tolerance_m = max(
             0.0, float(rospy.get_param("~wall_pressure_tolerance_m", 0.01))
         )
-        # Retained for compatibility with the published state enum and old
-        # parameter files.  The normal entry path now skips STABILIZE_HOVER.
         self.stabilize_time_s = float(rospy.get_param("~stabilize_time_s", 0.0))
         self.approach_timeout_s = float(
             rospy.get_param("~approach_timeout_s", 3.0)
         )
         self.flip_time_s = max(0.01, float(rospy.get_param("~flip_time_s", 1.0)))
-        # A stalled callback must not catch up the attitude trajectory in one
-        # command. The hard deadline remains wall-clock based and independent.
         self.flip_duration_timeout_s = float(rospy.get_param(
             "~flip_duration_timeout_s", max(6.0, 2.0 * self.flip_time_s)))
         if (not math.isfinite(self.flip_duration_timeout_s)
@@ -158,8 +152,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         self.flip_clock_reversed = False
         self.flip_thrust_evaluated_at = None
         self.q_flip_start = None
-        # Retain the late-flip top window for diagnostics/pressure feedback;
-        # it no longer authorizes HOLD.
         self.flip_top_start_fraction = clamp(
             float(rospy.get_param("~flip_top_start_fraction", 0.90)), 0.0, 1.0
         )
@@ -219,7 +211,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         self.recover_time_s = float(rospy.get_param("~recover_time_s", 0.50))
         if not math.isfinite(self.recover_time_s) or not 0. <= self.recover_time_s < self.recover_timeout_s:
             raise ValueError("recover_time_s must be below recover_timeout_s")
-        # Approach/recovery vertical velocity loop; all thrust values are normalized.
         self.recovery_max_up_speed_mps = float(rospy.get_param("~recovery_max_up_speed_mps", 0.10))
         self.recovery_max_down_speed_mps = float(rospy.get_param("~recovery_max_down_speed_mps", 0.15))
         self.recovery_height_to_speed_kp = float(rospy.get_param("~recovery_height_to_speed_kp", 0.50))
@@ -368,8 +359,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         self.filter_alpha = clamp(
             float(rospy.get_param("~range_filter_alpha", 0.30)), 0.0, 1.0
         )
-        # Top lidar changes viewing direction during the flip: do not carry
-        # metre-scale history into centimetre-scale contact confirmation.
         self.top_flip_filter_alpha = clamp(
             float(rospy.get_param("~top_flip_filter_alpha", 0.70)), 0.0, 1.0
         )
@@ -381,8 +370,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         )
         self.top_capture_samples = []
         self.top_capture_near_samples = 0
-        # PX4's raw actuator/mixer bypass has no equivalent in this ROS path.
-        # If enabled, WALL_PIN remains an attitude target with bounded thrust.
         self.pin_enabled = bool(rospy.get_param("~pin_enabled", False))
         self.pin_pitch_rad = math.radians(
             float(rospy.get_param("~pin_pitch_deg", 85.0))
@@ -428,7 +415,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         self.q_contact = (0.0, 0.0, 0.0, 1.0)
         self.q_hold_reference = self.q_contact
         self.q_detach_start = self.q_contact
-        self.detach_altitude_m = None  # Rotation-only legacy reference.
+        self.detach_altitude_m = None
         self.approach_altitude_m = None
         self.approach_takeover_source = None
         self.approach_takeover_thrust = None
@@ -516,8 +503,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         self._init_horizontal_velocity()
         self._init_detach_vertical()
         if not self.horizontal_velocity_enabled:
-            # Flip and detach continuity need final output feedback even when
-            # horizontal velocity control is disabled in a launch profile.
             rospy.Subscriber('/attachment/output_owner', UInt8,
                              self._on_horizontal_output_owner, queue_size=10)
             rospy.Subscriber('/mavros/setpoint_raw/attitude', AttitudeTarget,
@@ -536,6 +521,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         if not self.decision_enabled:
             rospy.logwarn("wall perch decision is disabled")
 
+    # 距离平滑：用新读数修正上次的距离，遇到无效读数就保留旧值。
     def _filter_range(self, message, previous):
         if not is_valid_range(message):
             return previous
@@ -543,6 +529,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             return message.range
         return previous + self.filter_alpha * (message.range - previous)
 
+    # 刚贴墙的推力：按悬停推力计算起始值，并限制最大推力。
     def _wall_pressure_start_thrust(self):
         return min(
             self.hover_thrust * getattr(self, "flip_thrust_multiplier", 1.05),
@@ -550,6 +537,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             self.max_thrust,
         )
 
+    # 稳定贴墙的推力：按悬停推力和保持倍率计算平时压墙用的推力。
     def _wall_pressure_nominal_thrust(self):
         return min(
             self.hover_thrust * self.hold_thrust_multiplier,
@@ -557,14 +545,15 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             self.max_thrust,
         )
 
+    # 逐步调节：每次只向目标值走一小步，避免数值突然跳变。
     @staticmethod
     def _slew_value(value, target, step):
         if value < target:
             return min(target, value + step)
         return max(target, value - step)
 
+    # 压墙力度：翻转后看顶部雷达离墙多远，逐步调整压墙推力。
     def _wall_pressure_thrust(self, now=None):
-        """Adjust wall pressure from the top lidar after the vehicle rotates."""
         start = self._wall_pressure_start_thrust()
         nominal = self._wall_pressure_nominal_thrust()
         upper = min(
@@ -579,8 +568,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         top_distance = getattr(self, "top_filtered_m", None)
         now = rospy.Time.now() if now is None else now
         if top_distance is None or not self._top_fresh(now):
-            # A brief measurement outage holds the last bounded pressure;
-            # cached distance never drives another increase or decrease.
             return thrust
 
         error = top_distance - getattr(
@@ -590,15 +577,11 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         )
         dt = max(0.0, getattr(self, "control_dt", 0.02))
         if error > getattr(self, "wall_pressure_tolerance_m", 0.01):
-            # Wall contact/pressure is insufficient: increase only up to the
-            # independent wall-pressure cap.
             thrust = min(
                 upper,
                 thrust + getattr(self, "wall_pressure_ramp_up_per_s", 0.03) * dt,
             )
         else:
-            # Contact is in range (or over-compressed). Return gently to the
-            # nominal hold pressure instead of remaining at the peak value.
             thrust = self._slew_value(
                 thrust,
                 nominal,
@@ -608,6 +591,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         self.wall_pressure_thrust_command = thrust
         return thrust
 
+    # 雷达消息时间：检查这一路读数的时间戳，决定要不要接收它。
     def _accept_range_source(self, direction, message, now):
         stamp = message.header.stamp
         previous = getattr(self, direction + "_source_stamp", None)
@@ -617,6 +601,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         setattr(self, direction + "_source_stamp", stamp)
         return True
 
+    # 前方雷达：更新前方墙距，记录距离何时满足接近或翻转条件。
     def _on_front_range(self, message):
         if not is_valid_range(message):
             if getattr(self, "auto_approach", False) and self._approach_stage():
@@ -660,17 +645,14 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             self.flip_ready_since,
         )
 
+    # 顶部雷达：更新顶部距离，跟踪翻转后是否贴住墙、离墙后是否拉开距离。
     def _on_top_range(self, message):
         now = rospy.Time.now()
         if (self.state == WallPerchStatus.STATE_FLIP_TO_WALL
                 and not getattr(self, 'incline_selected', False)
                 and not self._late_top_window_open(now)):
-            return  # Only side-wall flip waits for its late top window.
+            return
         if not is_valid_range(message):
-            # Top failures must never reset the forward-only flip gate.
-            # A bad sample must not count toward continuous contact confirmation.
-            # Keep the last valid range and its original timestamp for the
-            # bounded bench safety grace; never refresh them with invalid data.
             self.top_contact_since = None
             self.top_contact_last_sample_at = None
             self.top_capture_samples = []
@@ -733,6 +715,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             self.top_clear_since,
         )
 
+    # 雷达状态：记下两路雷达是否正常，以及收到这份状态的时间。
     def _on_sensor_health(self, message):
         self.sensor_health = message
         self.sensor_health_received_at = rospy.Time.now()
@@ -740,17 +723,18 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             self.front_ready_since = self.front_ready_last_sample_at = None
             self.flip_ready_since = self.flip_ready_last_sample_at = None
 
+    # 里程计入口：把新消息交给姿态和速度处理函数，同步更新反馈。
     def _on_odom(self, message):
         with getattr(self, 'feedback_lock', nullcontext()):
             self._accept_odom(message)
 
+    # 飞行姿态和速度：检查消息时间，接收本轮可用的里程计数据。
     def _accept_odom(self, message):
         now = rospy.Time.now()
         stamp = message.header.stamp
         previous = getattr(self, "odom_source_stamp", None)
         if (not is_fresh_source(stamp, self.odom_timeout_s, now)
                 or (previous is not None and stamp <= previous)):
-            # Receiving a replay does not refresh feedback or stability evidence.
             return
         gap = (not is_fresh(getattr(self, "odom_received_at", None), self.odom_timeout_s, now)
                or (previous is not None and (stamp - previous).to_sec() > self.odom_timeout_s))
@@ -785,8 +769,8 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                 self.detach_recovered_since = self.detach_recovered_last_stamp = None
                 self.detach_recovered_samples = 0
 
+    # 接管前的推力：记住位置控制模式最后的有效推力，作为自动接近的起点。
     def _capture_approach_takeover_thrust(self, now):
-        # Snapshot only the last POSCTL feedback. OFFBOARD echoes are never learned.
         self.approach_takeover_thrust = self.approach_base_vertical_thrust = None
         sample = getattr(self, "approach_takeover_source", None)
         if sample is None or not self._odom_fresh(now):
@@ -808,10 +792,12 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         rospy.loginfo("wall approach: captured takeover thrust %.3f, vertical support %.3f",
                       self.approach_takeover_thrust, self.approach_base_vertical_thrust)
 
+    # 飞控状态入口：收到飞控消息后，同步更新连接、解锁和飞行模式信息。
     def _on_state(self, message):
         with getattr(self, 'feedback_lock', nullcontext()):
             self._accept_flight_state(message)
 
+    # 飞行模式变化：记录新状态，并在接管等模式切换时处理本轮的参考数据。
     def _accept_flight_state(self, message):
         if self._range_task_active() and message.connected and message.armed:
             now = rospy.Time.now()
@@ -848,6 +834,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             self.takeoff_height.observe_state(message.connected, message.armed,
                                               self.flight_state_received_at.to_sec())
 
+    # 启动高度：取得用于判断能否开始贴墙的高度。
     def _entry_height(self):
         if self.odom is None:
             return None
@@ -856,11 +843,13 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             return self.takeoff_height.height(z)
         return z if math.isfinite(z) else None
 
+    # 启动高度检查：根据配置判断当前高度是否达到启动要求。
     def _entry_height_ready(self):
         height = self._entry_height()
         return bool(not getattr(self, "require_min_altitude", True) or
                     (height is not None and height > self.min_altitude_m))
 
+    # 操作指令：记录操作者选择的任务，并处理贴墙或斜面模式的请求。
     def _on_operator(self, message):
         with getattr(self, 'feedback_lock', nullcontext()):
             if hasattr(self, 'incline'):
@@ -868,6 +857,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             self.operator = message
             self.operator_received_at = rospy.Time.now()
 
+    # 离墙请求：收到脱离指令后，按当前任务记录离墙或离开斜面的请求。
     def _on_detach(self, message):
         with getattr(self, 'feedback_lock', nullcontext()):
             if getattr(self, 'incline_selected', False):
@@ -877,7 +867,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                     if self._incline_latch_detach_yaw(now):
                         self.detach_requested = True
                         self.detach_requested_at = now
-                return  # Do not initialize the wall range-height task.
+                return
             if (message.data and self.state == WallPerchStatus.STATE_WALL_HOLD
                     and not self.detach_requested):
                 self.detach_requested = True
@@ -885,34 +875,42 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                 if getattr(self, 'detach_range_enabled', False):
                     self.detach_task_phase = 'ROTATING_TO_RANGE_ENTRY'
 
+    # 取消请求：记下操作者要求取消本轮动作。
     def _on_cancel(self, message):
         if message.data:
             self.cancel_requested = True
 
+    # 合并旋转：用四元数乘法把两个旋转合成一个。
     @staticmethod
     def _quat_multiply(a, b):
         return quaternion_multiply(a, b)
 
+    # 姿态四元数：把四元数的长度调为一，保留它表示的朝向。
     @staticmethod
     def _quat_normalize(q):
         return quaternion_normalize(q)
 
+    # 中间姿态：按给定进度求出从起始姿态转到目标姿态途中的朝向。
     @classmethod
     def _quat_slerp(cls, q0, q1, amount):
         return quaternion_slerp(q0, q1, amount)
 
+    # 平滑进度：让动作起步和收尾时都慢一些，中间再加快。
     @staticmethod
     def _smoothstep5(value):
         return smoothstep5(value)
 
+    # 姿态角：从四元数算出横滚、俯仰和航向角。
     @staticmethod
     def _euler_from_quaternion(q):
         return euler_from_quaternion(q)
 
+    # 悬停和贴墙姿态：用给定航向和贴墙俯仰角生成两个参考朝向。
     @classmethod
     def _hover_and_wall_quaternions(cls, yaw, wall_pitch):
         return hover_and_pitched_quaternions(yaw, wall_pitch)
 
+    # 当前朝向：从里程计取出机身姿态，检查数值有效后再使用。
     def _current_quaternion(self):
         if getattr(self, "odom", None) is None:
             return None
@@ -924,6 +922,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             return None
         return self._quat_normalize(values)
 
+    # 贴墙跟随姿态：以贴墙姿态为基准，跟随机身绕自身竖轴的转动。
     def _hold_follow_quaternion(self):
         measured = self._current_quaternion()
         reference = getattr(self, "q_hold_reference", self.q_contact)
@@ -932,25 +931,26 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         followed = follow_rotation_about_body_z(reference, measured)
         return followed if followed is not None else reference
 
+    # 简化离墙流程：检查是否启用了测距离墙，并且当前没有使用台架等待模式。
     def _simple_departure(self):
         return bool(getattr(self, 'detach_range_enabled', False)
                     and not getattr(self, 'bench_wait_for_ranges', False))
 
+    # 离墙前的姿态：按所选离墙方式检查现在的机身姿态是否可用。
     def _detach_pose_valid(self):
         measured = self._current_quaternion()
         range_departure = getattr(self, 'detach_range_enabled', False)
         if measured is None or (not range_departure and self._height_feedback() is None):
             return False
         if self._simple_departure():
-            return True  # Fresh attitude/authority/output are checked by admission.
+            return True
         followed = self._hold_follow_quaternion()
         if quaternion_angle(measured, followed) > self.detach_axis_error_rad:
             return False
         if not self._rates_safe(self.detach_max_rate_rps):
             return False
         if range_departure:
-            return True  # Local Z and fused vertical speed do not gate range departure.
-        # Wall attachment can bias estimated velocity; admission may ignore its magnitude.
+            return True
         if not getattr(self, "detach_vertical_speed_check_enabled", False):
             return True
         velocity_z = vertical_speed_enu_mps(
@@ -963,6 +963,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                                        self.max_down_velocity_mps))
         )
 
+    # 离墙姿态确认：检查起始姿态是否已满足本轮要求。
     def _detach_pose_ready(self, now):
         if self._simple_departure():
             return self._odom_fresh(now) and self._detach_pose_valid()
@@ -976,6 +977,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             and self._detach_pose_valid()
         )
 
+    # 离墙启动条件：核对姿态、测距配置和当前分支要求的反馈，判断能否开始离墙。
     def _detach_start_ready(self, now):
         if getattr(self, 'detach_range_enabled', False) and not self._range_config().installation_ready:
             return False
@@ -987,18 +989,19 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                 and self._valid_wall_output(now) is not None
                 and self._detach_vertical_feedback_ok(now))
 
+    # 离墙水平参考：检查接管时记下的平衡姿态和航向是否已经固定。
     def _detach_horizontal_reference_ready(self):
-        # Vertical wall flight can temporarily lose optical flow. Admission
-        # needs the frozen takeover frame, not a currently level flow solution.
         equilibrium = getattr(self, "horizontal_equilibrium", None)
         yaw = getattr(self, "horizontal_takeover_yaw", None)
         return bool(getattr(self, "horizontal_velocity_enabled", False)
                     and equilibrium is not None and equilibrium.ready and equilibrium.frozen
                     and yaw is not None and math.isfinite(yaw))
 
+    # 阶段用时：算出进入当前阶段后已经过了多少秒。
     def _state_age(self, now):
         return max(0.0, (now - self.state_entered_at).to_sec())
 
+    # 离墙受阻原因：找出当前缺少哪项条件，说明为什么还不能离墙。
     def _detach_block_reason(self, now):
         if getattr(self, 'detach_range_enabled', False) and not self._range_config().installation_ready:
             return '待核对下视测距设备量程、安装轴和上游几何修正'
@@ -1034,6 +1037,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         subject = "姿态和速度" if self.detach_vertical_speed_check_enabled else "姿态和角速度（竖直速度准入已屏蔽）"
         return "等待{}连续稳定 {:.2f} 秒".format(subject, self.detach_stable_hold_s)
 
+    # 贴墙请求：检查最新操作指令是否仍要求节点控制贴墙动作。
     def _mode_requested(self, now):
         return bool(
             self.decision_enabled
@@ -1043,6 +1047,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             and self.operator.mode in (OperatorCommand.MODE_WALL, OperatorCommand.MODE_INCLINE)
         )
 
+    # 前方雷达时效：检查上一次有效前距是否仍可用。
     def _front_fresh(self, now):
         return bool(
             is_fresh(self.front_received_at, self.sensor_timeout_s, now)
@@ -1051,6 +1056,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             and self.front_filtered_m is not None
         )
 
+    # 顶部雷达时效：检查上一次有效顶距是否仍可用。
     def _top_fresh(self, now):
         return bool(
             is_fresh(self.top_received_at, self.sensor_timeout_s, now)
@@ -1059,6 +1065,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             and self.top_filtered_m is not None
         )
 
+    # 雷达状态时效：检查距离管理节点最近是否还在报告状态。
     def _sensor_health_fresh(self, now):
         return bool(
             self.sensor_health is not None
@@ -1069,6 +1076,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             )
         )
 
+    # 贴墙保持时丢距：检查当前设置是否允许在距离读数丢失时继续保持。
     def _ignore_hold_range_loss(self):
         return bool(
             getattr(self, "ignore_range_loss_during_hold", False)
@@ -1076,6 +1084,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                                WallPerchStatus.STATE_WALL_PIN)
         )
 
+    # 吸附过程丢距：按配置和动作阶段判断是否允许暂时缺少距离读数。
     def _ignore_attachment_range_loss(self):
         return bool(
             getattr(self, "ignore_range_loss_during_attachment", False)
@@ -1095,6 +1104,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             )
         )
 
+    # 测距安全检查：判断指定方向的雷达读数能否满足当前阶段的检查要求。
     def _range_valid_for_safety(self, side, now):
         if not self._sensor_health_fresh(now):
             return False
@@ -1108,19 +1118,18 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             and fresh
         )
 
+    # 启动前的顶部雷达：检查顶距和雷达状态是否满足当前配置的启动要求。
     def _top_preflight_ready(self, now):
         if self._approach_stage() or self.state in (
             WallPerchStatus.STATE_FLIP_TO_WALL, WallPerchStatus.STATE_WALL_CAPTURE,
         ):
-            return True  # Top input is not an entry/flip safety prerequisite.
+            return True
         if self._ignore_hold_range_loss() or self._ignore_attachment_range_loss():
             return True
         if getattr(self, "bench_wait_for_ranges", False) and self.state in (
             WallPerchStatus.STATE_FLIP_TO_WALL, WallPerchStatus.STATE_WALL_CAPTURE,
             WallPerchStatus.STATE_WALL_HOLD, WallPerchStatus.STATE_WALL_PIN,
         ):
-            # Ignore the instantaneous invalid-frame bit only while a recent
-            # valid sample and the sensor manager heartbeat remain available.
             return self._sensor_health_fresh(now) and self._top_fresh(now)
         if getattr(self, "bench_wait_for_ranges", False) and self.state in (
             WallPerchStatus.STATE_DETACH_ROTATE, WallPerchStatus.STATE_RECOVER,
@@ -1136,6 +1145,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             and self._range_valid_for_safety("ceiling", now)
         )
 
+    # 里程计时效：检查飞机姿态和速度反馈是否及时。
     def _odom_fresh(self, now):
         return bool(
             is_fresh(self.odom_received_at, self.odom_timeout_s, now)
@@ -1144,6 +1154,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             and self._current_quaternion() is not None
         )
 
+    # 飞控准入：检查飞控状态、飞行模式等条件是否允许执行当前动作。
     def _flight_ready(self, now):
         if not kill_clear(self, now):
             return False
@@ -1157,6 +1168,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             return False
         return True
 
+    # 顶部雷达需求：判断当前动作是否必须有顶部距离才能继续。
     def _top_required(self):
         if self._simple_departure() and (self.state == WallPerchStatus.STATE_DETACH_ROTATE
                                          or self._locked_recovery()):
@@ -1164,7 +1176,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         if self._approach_stage() or self.state in (
             WallPerchStatus.STATE_FLIP_TO_WALL, WallPerchStatus.STATE_WALL_CAPTURE,
         ):
-            return False  # Wait for a late valid frame; absence is not an immediate abort.
+            return False
         if self._ignore_hold_range_loss() or self._ignore_attachment_range_loss():
             return False
         if getattr(self, "bench_wait_for_ranges", False) and self.state in (
@@ -1180,11 +1192,10 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             WallPerchStatus.STATE_RECOVER,
         )
 
+    # 前方雷达需求：判断当前动作是否仍需要前方墙距。
     def _front_required(self):
         if self._bench_waiting() or self._ignore_attachment_range_loss():
             return False
-        # The forward-facing lidar is only a decision/safety input until the
-        # flip starts.  After rotation it may no longer face the wall.
         return self.state in (
             WallPerchStatus.STATE_IDLE,
             WallPerchStatus.STATE_FRONT_WALL_DETECT,
@@ -1192,6 +1203,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             WallPerchStatus.STATE_SLOW_APPROACH,
         )
 
+    # 机身转速：检查飞机绕各轴转动的速度是否在允许范围内。
     def _rates_safe(self, limit=None):
         if self.odom is None:
             return False
@@ -1207,22 +1219,24 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             for value, axis_limit in ((rate.x, limit), (rate.y, pitch_limit), (rate.z, limit))
         )
 
+    # 台架等待：检查当前是否处于台架模式下等待雷达条件的阶段。
     def _bench_waiting(self):
         return bool(getattr(self, "bench_wait_for_ranges", False) and self.state in (
             WallPerchStatus.STATE_IDLE, WallPerchStatus.STATE_FRONT_WALL_DETECT,
             WallPerchStatus.STATE_SLOW_APPROACH))
 
+    # 接近阶段：判断飞机是否还在翻转前的等待、探测或接近阶段。
     def _approach_stage(self):
         return getattr(self, "state", None) in (
             WallPerchStatus.STATE_IDLE, WallPerchStatus.STATE_FRONT_WALL_DETECT,
             WallPerchStatus.STATE_STABILIZE_HOVER, WallPerchStatus.STATE_SLOW_APPROACH,
         )
 
+    # 墙距过远：查找最近一次超过接近距离上限的有效前距读数。
     def _approach_far_distance(self, now):
         sample = getattr(self, "approach_far_sample", None)
         if sample is not None and is_fresh(sample[0], self.sensor_timeout_s, now):
             return sample[1]
-        # Also check the latest valid input when a request is first enabled.
         message = getattr(self, "front_range", None)
         if (message is not None and self._front_fresh(now) and is_valid_range(message)
                 and self._sensor_health_fresh(now) and self.sensor_health.front_valid
@@ -1230,28 +1244,32 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             return float(message.range)
         return None
 
+    # 接管进度消息：记录模式管理器当前处于哪一步，以及收到消息的时间。
     def _on_manager_phase(self, message):
         self.manager_phase = message.data
         self.manager_phase_received_at = rospy.Time.now()
 
+    # 自动接管确认：检查模式管理器最近是否报告已进入控制阶段。
     def _auto_takeover_confirmed(self, now):
         received = self.manager_phase_received_at
         return bool(self.manager_phase == "ACTIVE" and received is not None
                     and 0.0 <= (now - received).to_sec() <= self.manager_phase_timeout_s)
 
+    # 向墙移动许可：结合当前测距和配置，判断能否继续向前接近。
     def _approach_motion_allowed(self, now):
-        # Range validity gates contact transitions, not motion in bypass mode.
         return bool(getattr(self, "ignore_range_loss_during_attachment", False)
                     or self._auto_approach_ranges_ready(now))
 
+    # 翻转用的前距：检查前方雷达的状态和读数是否都有效且及时。
     def _front_flip_input_ready(self, now):
-        # Only real, fresh forward input authorizes the flip. Top health is unrelated.
         return bool(self._sensor_health_fresh(now) and self.sensor_health.front_valid
                     and self._front_fresh(now))
 
+    # 自动接近用的测距：按前方雷达的有效性判断能否使用当前前距。
     def _auto_approach_ranges_ready(self, now):
         return self._front_flip_input_ready(now)
 
+    # 台架测距检查：接近时检查前距，之后按要求同时检查前距和顶距。
     def _bench_ranges_ready(self, now):
         if self._approach_stage():
             return self._front_flip_input_ready(now)
@@ -1259,20 +1277,16 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                     and self.sensor_health.ceiling_valid and self._front_fresh(now)
                     and self._top_fresh(now))
 
+    # 升降速度：按当前阶段选用的反馈，检查飞机升降是否过快。
     def _vertical_speed_safe(self):
         if self._range_locked():
             now = self._range_feedback_now().to_sec()
             s = self.detach_range.read_snapshot(now)
             velocity, velocity_valid = self._range_control_velocity(s, now)
-            # Single-frame/short-loss support has no invented velocity. Stability
-            # still requires valid range velocity through _range_height_settled;
-            # the separate fast-loss deadline bounds support without a speed.
             return bool((s.valid and (not velocity_valid or velocity >= -self.max_down_velocity_mps))
                         or (self.detach_range.invalid_since is not None
                             and now-self.detach_range.invalid_since < self.detach_range.config.loss_support_s))
         if self._range_task_active():
-            # No measured vertical speed before range: keep attitude/authority
-            # checks and rotation timeout, never use fused vz as a substitute.
             return True
         if self.odom is None:
             return False
@@ -1291,11 +1305,12 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             return math.isfinite(velocity_z)
         return math.isfinite(velocity_z) and velocity_z >= -self.max_down_velocity_mps
 
+    # 当前高度：从当前动作使用的高度来源取得反馈。
     def _height_feedback(self):
         if self._range_locked():
             return self._range_height_feedback()
         if self._range_task_active():
-            return None  # Support-only, not a local-height fallback.
+            return None
         if getattr(self, "odom", None) is None:
             return None
         altitude = self.odom.pose.pose.position.z
@@ -1306,8 +1321,8 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             return None
         return altitude, speed
 
+    # 保持高度的推力：考虑飞机当前倾角，计算维持离墙参考高度所需的推力。
     def _height_hold_thrust(self):
-        """Collective needed for the departure altitude at the measured tilt."""
         feedback = self._height_feedback()
         attitude = self._current_quaternion()
         if getattr(self, "detach_altitude_m", None) is None or feedback is None or attitude is None:
@@ -1327,8 +1342,8 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             return 0.1
         return clamp(vertical_demand / max(vertical_fraction, 1.0e-3), 0.1, self.max_thrust)
 
+    # 恢复高度基准：准备后续高度控制要对照的位置。
     def _prepare_vertical_reference(self, now):
-        """Legacy recovery reference; normal detach retains its departure height."""
         if getattr(self, "detach_vertical_active", False):
             return
         if not getattr(self, "recovery_wait_for_level", False) or not self._odom_fresh(now):
@@ -1343,15 +1358,14 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             self.vertical_reference_source = "first_level_5deg"
             rospy.loginfo("wall vertical: first actual level height %.3f m", feedback[0])
 
+    # 高度修正推力：先按高度偏差算目标升降速度，再按速度偏差调节推力。
     def _vertical_height_thrust(self, reference, base_override=None):
-        """Height -> bounded ENU vz -> collective, including descent braking."""
         feedback = self._height_feedback()
         attitude = self._current_quaternion()
         self.vertical_target_speed = self.vertical_correction = math.nan
         if feedback is None or attitude is None:
-            return math.nan  # No fabricated feedback or fixed boosted fallback.
+            return math.nan
         altitude, speed = feedback
-        # While returning level, brake vz without pulling back to the wall height.
         target_speed = (0.0 if reference is None else clamp(
             self.recovery_height_to_speed_kp * (reference - altitude),
             -self.recovery_max_down_speed_mps, self.recovery_max_up_speed_mps))
@@ -1363,7 +1377,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                 and self.state == WallPerchStatus.STATE_SLOW_APPROACH):
             base_thrust = getattr(self, "approach_base_vertical_thrust", None)
             if base_thrust is None:
-                return math.nan  # Do not substitute the old fixed hover value.
+                return math.nan
         if base_override is not None:
             base_thrust = base_override
         if not math.isfinite(base_thrust):
@@ -1373,14 +1387,16 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         return clamp(vertical_demand / max(vertical_fraction, 1.e-3),
                      0.1, min(self.max_thrust, self.recovery_max_thrust))
 
+    # 恢复阶段推力：按恢复时的目标高度计算所需推力。
     def _recovery_height_thrust(self):
         return self._vertical_height_thrust(getattr(self, "recovery_altitude_m", None))
 
+    # 离墙高度稳定：检查高度和升降运动是否达到当前恢复要求。
     def _detach_height_settled(self):
         if self._range_locked():
             return self._range_height_settled(self._range_feedback_now())
         if self._range_task_active():
-            return False  # Cannot complete/handover without measured range height.
+            return False
         if getattr(self, "bench_wait_for_ranges", False):
             return self._height_feedback() is not None
         if getattr(self, 'state', None) != WallPerchStatus.STATE_ABORT and not self._detach_height_loop_ready():
@@ -1393,6 +1409,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             and abs(feedback[1]) <= self.detach_vertical_speed_tolerance_mps
         )
 
+    # 回平检查：判断机身姿态是否已回到允许的范围。
     def _attitude_recovered(self):
         quaternion = self._current_quaternion()
         if quaternion is None:
@@ -1400,12 +1417,8 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         roll, pitch, _yaw = self._euler_from_quaternion(quaternion)
         return abs(roll) < self.recover_angle_rad and abs(pitch) < self.recover_angle_rad
 
+    # 人工贴墙纠偏：检查当前是否允许在贴墙时由操作者调整机身。
     def _manual_wall_recovery_active(self, now):
-        """Allow wheel correction after trajectory completion and pitch entry.
-
-        Top measurements do not authorize or block this control-phase latch.
-        This is a control-phase latch, not proof of physical wall contact.
-        """
         if not getattr(self, "manual_wall_recovery_enabled", False):
             return False
         return bool(self.state == WallPerchStatus.STATE_WALL_HOLD or (
@@ -1413,6 +1426,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                            WallPerchStatus.STATE_WALL_CAPTURE)
             and self._hold_entry_ready(now)))
 
+    # 人工纠偏原因：汇总转速过快、下滑或姿态偏离等情况，提示操作者何时需要调整。
     def _manual_wall_recovery_reason(self, now):
         if not self._manual_wall_recovery_active(now) or self.state != WallPerchStatus.STATE_WALL_HOLD:
             return ""
@@ -1431,6 +1445,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             return ""
         return "贴墙调整：保持压墙推力，等待轮子回正后手动脱离（{}）".format("；".join(warnings))
 
+    # 本阶段安全检查：按动作阶段核对飞控、姿态和所需的传感器反馈。
     def _safety_ok(self, now):
         if not self._flight_ready(now) or not self._odom_fresh(now):
             return False
@@ -1438,12 +1453,8 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                 self.state == WallPerchStatus.STATE_DETACH_ROTATE
                 or self._locked_recovery()
                 or (self.state == WallPerchStatus.STATE_WALL_HOLD and self.detach_requested)):
-            # The demo's command-to-level segment needs attitude/authority only.
-            # Range velocity damps thrust; a single descent estimate must not
-            # replace the fixed attitude trajectory with emergency leveling.
             return self._rates_safe(self.recover_max_rate_rps)
         if getattr(self, "auto_approach", False) and self._approach_stage():
-            # Range loss does not cancel flight/odom/kill protection.
             return self._rates_safe() and self._vertical_speed_safe()
         if not self._top_preflight_ready(now):
             return False
@@ -1454,9 +1465,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         if self._top_required() and not self._top_fresh(now):
             return False
         if self._manual_wall_recovery_active(now):
-            # Wheel correction may involve descent, fast body rotation or a
-            # large axis error. Keep bounded wall pressure instead of leveling.
-            # Finite feedback, flight/odom freshness, kill and mode still gate it.
             return odometry_is_finite(self.odom)
         if self.state == WallPerchStatus.STATE_FLIP_TO_WALL:
             rate_limit = self.flip_max_rate_rps
@@ -1476,14 +1484,17 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             rate_limit = self.max_rate_rps
         return self._rates_safe(rate_limit) and self._vertical_speed_safe()
 
+    # 连续计时起点：记下条件从什么时候开始满足，中途失效就重新计时。
     @staticmethod
     def _record_hold_sample(condition, now, since):
         return record_hold_sample(condition, now, since)
 
+    # 连续读数检查：判断有效样本覆盖的时间是否足够长。
     @staticmethod
     def _held_samples(fresh, since, last_sample_at, duration):
         return held_samples(fresh, since, last_sample_at, duration)
 
+    # 前方墙面确认：检查前距是否有效，并已满足探测墙面的要求。
     def _front_ready(self, now):
         fresh = self._front_fresh(now)
         if not fresh:
@@ -1496,20 +1507,18 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             self.front_ready_hold_s,
         )
 
+    # 开始翻转条件：判断前方墙距是否已经进入允许翻转的范围。
     def _flip_ready(self, now):
         fresh = self._front_fresh(now)
         if not fresh:
             self.flip_ready_since = None
             self.flip_ready_last_sample_at = None
         if self.flip_trigger_hold_s <= 0.0:
-            # A single accepted raw sample is sufficient; filtering and the
-            # shared two-sample hold helper must not delay this gate.
             sample = getattr(self, "front_range", None)
             return bool(fresh and self._front_flip_input_ready(now)
                         and self.flip_ready_since is not None
                         and self.flip_ready_last_sample_at is not None
                         and sample is not None and is_valid_range(sample)
-                        # Range.range is float32: admit 0.20 m after wire rounding.
                         and sample.range <= self.flip_trigger_distance_m + 1.e-8)
         return self._held_samples(
             fresh,
@@ -1518,12 +1527,8 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             self.flip_trigger_hold_s,
         )
 
+    # 翻转进度更新：按经过的时间推进目标姿态，机身跟不上时限制下一步转角。
     def _advance_flip_progress(self, now):
-        """One capped elapsed-time budget for attitude and thrust per control tick.
-
-        Discard excess time after a callback stall. Sensor callbacks only read
-        this clock; they cannot accelerate the commanded trajectory.
-        """
         previous = getattr(self, "flip_step_at", None)
         if previous is None:
             self.flip_step_at = now
@@ -1543,6 +1548,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         proposed = min(self.flip_time_s, elapsed + self.flip_step_dt)
         measured = self._current_quaternion() if self._odom_fresh(now) else None
         limit = getattr(self, "flip_max_tracking_error_rad", math.radians(15.))
+        # 翻转角度差：算出轨迹走到给定时刻时，目标姿态与实际姿态差多少。
         def error(seconds):
             target = self._quat_slerp(self.q_flip_start, self.q_wall,
                 self._smoothstep5(seconds / self.flip_time_s))
@@ -1552,8 +1558,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         if measured is None or (current_error > limit and next_error >= current_error):
             proposed = elapsed
         elif current_error <= limit and next_error > limit:
-            # Bound only target lead. Vertical thrust still spends the whole
-            # capped elapsed-time budget so tracking lag cannot freeze braking.
             low, high = elapsed, proposed
             for _ in range(20):
                 middle = .5 * (low + high)
@@ -1566,22 +1570,22 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         self.flip_elapsed_s = proposed
         if (self._flip_progress() >= getattr(self, "flip_top_start_fraction", .90)
                 and getattr(self, "top_hold_accept_after", None) is None):
-            # The qualifying source frame must be generated after the actual
-            # window opening, not after the old start+nominal-time estimate.
             self.top_hold_accept_after = now
             self.top_hold_frame_at = None
 
+    # 翻转完成比例：返回从开始翻转到目标姿态已经走过的进度。
     def _flip_progress(self):
         return clamp(getattr(self, "flip_elapsed_s", 0.0) / self.flip_time_s, 0.0, 1.0)
 
+    # 翻转末段测距：判断是否已到可以观察顶部雷达新读数的时段。
     def _late_top_window_open(self, now):
         after = getattr(self, "top_hold_accept_after", None)
         return bool(after is not None and now >= after
                     and (self.state != WallPerchStatus.STATE_FLIP_TO_WALL
                          or self._flip_progress() >= getattr(self, "flip_top_start_fraction", .90)))
 
+    # 末段顶距记录：检查翻转末段是否收到符合时间要求的顶距，供诊断使用。
     def _late_top_frame_ready(self, now):
-        """Legacy top-frame diagnostic, never a HOLD admission condition."""
         frame_at = getattr(self, "top_hold_frame_at", None)
         return bool(self._late_top_window_open(now) and frame_at is not None
                     and is_fresh(frame_at, self.sensor_timeout_s, now)
@@ -1589,6 +1593,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                     and (not getattr(self, "hold_entry_top_distance_check_enabled", False)
                          or self._top_contact_detected(now)))
 
+    # 开始贴墙保持：检查翻转进度和实测俯仰角是否达到保持要求。
     def _hold_entry_ready(self, now):
         if self.state not in (WallPerchStatus.STATE_FLIP_TO_WALL,
                               WallPerchStatus.STATE_WALL_CAPTURE):
@@ -1605,6 +1610,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         return bool(math.isfinite(pitch) and pitch + 1.e-9 >= getattr(
             self, "hold_entry_min_pitch_rad", math.radians(80.0)))
 
+    # 持续贴墙确认：判断顶部雷达是否连续测到足够近的墙面。
     def _top_contact_ready(self, now):
         fresh = self._top_fresh(now)
         if not fresh:
@@ -1620,12 +1626,14 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             self.top_contact_hold_s,
         )
 
+    # 当前贴墙读数：检查最新的有效顶距是否已经小于等于接触距离。
     def _top_contact_detected(self, now):
         return bool(
             self._top_fresh(now)
             and self.top_filtered_m <= self.top_contact_distance_m
         )
 
+    # 离墙间距确认：检查顶部雷达是否已持续测到足够大的间距。
     def _top_clear_ready(self, now):
         fresh = self._top_fresh(now)
         if not fresh:
@@ -1638,12 +1646,14 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             self.top_clear_hold_s,
         )
 
+    # 条件保持记录：根据条件和样本时间判断它是否已保持够久。
     @staticmethod
     def _held_status(condition, since, last_sample_at, duration):
         return WallPerchDecisionNode._held_samples(
             condition, since, last_sample_at, duration
         )
 
+    # 动作参考姿态：记下本轮翻转和恢复要使用的姿态基准。
     def _capture_attitude_references(self):
         quaternion = self._current_quaternion()
         yaw = getattr(self, 'horizontal_takeover_yaw', None)
@@ -1656,6 +1666,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         self.q_hold_reference = self.q_contact
         self.q_detach_start = self.q_contact
 
+    # 贴墙阶段切换：记录新阶段、时间和原因，并准备这个阶段的姿态、推力或计时数据。
     def _enter_state(self, new_state, now, reason):
         if new_state == self.state:
             self.last_reason = reason
@@ -1664,7 +1675,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             new_state in (WallPerchStatus.STATE_WALL_CAPTURE, WallPerchStatus.STATE_WALL_HOLD)
             and self.state == WallPerchStatus.STATE_FLIP_TO_WALL
         ):
-            # Preserve the current commanded attitude at the phase boundary.
             progress = self._flip_progress()
             self.q_contact = self._quat_slerp(
                 self.q_flip_start, self.q_wall, self._smoothstep5(progress)
@@ -1756,8 +1766,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             self.top_contact_last_sample_at = None
             self.top_clear_since = None
             self.top_clear_last_sample_at = None
-            # Seed from existing valid data without refreshing its timestamp.
-            # Capture confirmation below still requires new samples.
             if self._top_fresh(now) and self.top_range is not None:
                 self.top_filtered_m = self.top_range.range
         if new_state == WallPerchStatus.STATE_FRONT_WALL_DETECT:
@@ -1808,8 +1816,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                 self.recover_attitude_locked = True
                 self.recover_stable = False
                 self._begin_departure_clearance(now)
-                # q_hover was captured near level before attachment. Never
-                # recapture yaw from the disturbed pose at recovery entry.
                 if self.departure_yaw is None:
                     self.departure_yaw = euler_from_quaternion(self.q_hover)[2]
                 self._begin_simple_recovery(now)
@@ -1873,8 +1879,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         elif new_state == WallPerchStatus.STATE_EXIT:
             if self._range_task_active():
                 self.detach_range_exit_entered_at = now.to_sec()
-            # Require a switch release before another maneuver. The reference
-            # level-trigger would otherwise restart immediately after auto-detach.
             self.rearm_required = True
             self.front_ready_since = None
             self.front_ready_last_sample_at = None
@@ -1893,6 +1897,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                 self.horizontal_equilibrium.clear()
                 self.horizontal_takeover_yaw=None
 
+    # 压墙模式触发：检查当前俯仰角和配置是否满足进入压墙模式的条件。
     def _pin_triggered(self):
         if not self.pin_enabled:
             return False
@@ -1901,9 +1906,8 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             return False
         return abs(self._euler_from_quaternion(quaternion)[1]) >= self.pin_pitch_rad
 
+    # 贴墙流程：根据指令和实测反馈决定接近、翻转、保持、离墙、恢复或中止。
     def _update_state_machine(self, now):
-        # Landing is a terminal branch. Never wait for range/flow/settling and
-        # never run the normal ABORT -> EXIT -> POSCTL path for this request.
         if getattr(self, 'abort_land_requested', False):
             flight = self.flight_state
             if (flight is not None and is_fresh(self.flight_state_received_at, self.state_timeout_s, now)
@@ -2168,9 +2172,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                 pitch = math.degrees(euler_from_quaternion(self._current_quaternion())[1])
                 self.detach_final_pitch_deg = pitch
                 tilt = math.acos(clamp(rotate_vector(self._current_quaternion(), (0., 0., 1.))[2], -1., 1.))
-                # The 0..5 degree braking objective and the strict <10 degree
-                # RECOVER entry cone are separate contracts. Exclude equality
-                # despite quaternion roundoff; negative pitch keeps the land branch.
                 if 0. <= pitch and tilt < math.radians(ENTRY_TILT_DEG) - 1.e-12:
                     self._enter_state(WallPerchStatus.STATE_RECOVER, now,
                                       'detach最终俯仰角%.3f°，实测倾角%.3f°，平滑恢复悬停基准并等待姿态稳定接管（无自动后退）' %
@@ -2251,8 +2252,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                     self.detach_task_phase = 'FAULT'
                     self._enter_state(WallPerchStatus.STATE_IDLE, now, '人工/外部模式接管，本轮未正常完成')
                 return
-            # Keep a bounded level target until fresh FCU feedback confirms
-            # OFFBOARD has ended. Owner release alone is not RC handover.
             normal_departure = not getattr(self, "fault_recovery_completed", False)
             if normal_departure and getattr(self, "detach_vertical_fault", ""):
                 self.detach_completed = self.recovery_completed = False
@@ -2265,9 +2264,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                         and not getattr(self, "bench_wait_for_ranges", False)
                         and self.flight_state is not None and self.flight_state.mode.upper() == "OFFBOARD"
                         and (height_pending or not self._departure_clearance_ready(now))):
-                    # EXIT is provisional until the FCU leaves OFFBOARD. A
-                    # revoked height/distance gate resumes existing controllers
-                    # without resetting their height reference or time budget.
                     self.detach_completed = self.recovery_completed = False
                     lost_gate = "height feedback continuity lost" if height_pending else "departure clearance lost"
                     if self._recovery_total_age(now) >= getattr(self, "recover_timeout_s", 15.):
@@ -2298,12 +2294,13 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                          or self._published_recovery_target_ready(now))):
                 self._enter_state(WallPerchStatus.STATE_EXIT, now, "fault recovery complete; normal detach incomplete")
 
+    # 恢复累计时间：算出这轮恢复动作已用了多少时间。
     def _recovery_total_age(self, now):
         started = getattr(self, "recovery_started_at", None)
         return max(0., (now-started).to_sec()) if started is not None else self._state_age(now)
 
+    # 已发出的贴墙指令：检查最近实际发出的姿态和推力是否有效，且确实来自贴墙控制。
     def _valid_wall_output(self, now):
-        """Return only the last fresh, actually published WALL attitude/thrust."""
         output = getattr(self, "horizontal_output", None)
         if (output is None or output.type_mask & (AttitudeTarget.IGNORE_ATTITUDE | AttitudeTarget.IGNORE_THRUST)
                 or not is_fresh(getattr(self, "horizontal_output_at", None), .20, now)
@@ -2318,11 +2315,13 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             return None
         return output
 
+    # 离墙完成比例：根据当前离墙轨迹算出回平动作已经完成多少。
     def _detach_progress(self):
         if getattr(self, "detach_brake_planner", None) is not None:
             return self._brake_progress()
         return clamp(getattr(self, "detach_elapsed_s", 0.) / self.detach_time_s, 0., 1.)
 
+    # 离墙进度更新：按时间和实测姿态推进回平轨迹，限制目标姿态超前的幅度。
     def _advance_detach_progress(self, now):
         previous = getattr(self, "detach_step_at", None)
         if previous is None:
@@ -2338,15 +2337,13 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             return
         self.detach_step_at = now
         self.detach_step_dt = min(delta, .05)
-        # Both normal departure paths must use measured-rate braking before
-        # advancing the nominal timed reference. Range-height control changes
-        # thrust feedback, not whether attitude braking is executed.
         if self._advance_detach_braking(now, self.detach_step_dt):
             return
         elapsed = self.detach_elapsed_s
         proposed = min(self.detach_time_s, elapsed + self.detach_step_dt)
         measured = self._current_quaternion() if self._odom_fresh(now) else None
         limit = getattr(self, "detach_max_tracking_error_rad", math.radians(30.))
+        # 离墙角度差：算出回平轨迹走到给定时刻时，目标姿态与实际姿态差多少。
         def error(seconds):
             target = self._quat_slerp(self.q_detach_start, self.q_hover,
                                      self._smoothstep5(seconds / self.detach_time_s))
@@ -2367,6 +2364,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         self.detach_tracking_limited = proposed + 1.e-9 < min(self.detach_time_s, elapsed + self.detach_step_dt)
         self.detach_elapsed_s = proposed
 
+    # 离墙转动姿态：检查机身是否转到了离墙流程要求的姿态范围。
     def _detach_rotation_pose_valid(self):
         attitude = self._current_quaternion()
         if attitude is None or getattr(self, "odom", None) is None:
@@ -2379,6 +2377,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                     and math.sqrt(sum(v*v for v in omega)) <=
                     getattr(self, "detach_recovered_rate_rps", math.radians(10.)))
 
+    # 离墙转动确认：判断回平姿态是否已满足结束转动的条件。
     def _detach_rotation_ready(self, now):
         if ((not self._simple_departure() and not self._detach_height_loop_ready())
                 or self._detach_progress() < 1. or not self._odom_fresh(now)
@@ -2391,16 +2390,16 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             return False
         return self._published_recovery_target_ready(now)
 
+    # 已发出的恢复目标：检查输出节点实际发送的目标姿态是否达到恢复要求。
     def _published_recovery_target_ready(self, now):
         output = self._valid_wall_output(now)
         if output is None:
             return False
         q = output.orientation
         tilt = math.acos(clamp(rotate_vector((q.x, q.y, q.z, q.w), (0., 0., 1.))[2], -1., 1.))
-        # RECOVER's five-degree cone must not force a discontinuous projection
-        # of a previous command which is still outside that cone.
         return tilt <= getattr(self, "detach_recovered_tilt_rad", math.radians(5.)) + 1.e-9
 
+    # 翻转起始姿态：优先沿用最近发出的姿态，手动或台架接管时也可采用新测到的姿态。
     def _flip_entry_quaternion(self, now):
         output = getattr(self, "horizontal_output", None)
         if (output is not None
@@ -2414,12 +2413,11 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
             if (all(math.isfinite(v) for v in values)
                     and sum(v*v for v in values) > 1.e-12):
                 return self._quat_normalize(values)
-        # Manual/bench acquisition begins at FLIP and has no preceding WALL
-        # publication. It may start from fresh measured attitude, never zero.
         if not getattr(self, "auto_approach", False) and self._odom_fresh(now):
             return self._current_quaternion()
         return None
 
+    # 翻转推力记录：清空上轮翻转时保存的高度、支撑推力和计时数据。
     def _reset_flip_vertical_support(self):
         self.flip_entry_thrust = self.flip_base_vertical_thrust = None
         self.flip_altitude_m = None
@@ -2427,6 +2425,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         self.flip_support_thrust = self.flip_pressure_thrust = math.nan
         self.flip_thrust_value = self.flip_thrust_at = None
 
+    # 翻转起点：用翻转前的有效输出和反馈准备高度与推力基准。
     def _prepare_flip_vertical_support(self, now):
         self._reset_flip_vertical_support()
         output = getattr(self, "horizontal_output", None)
@@ -2442,8 +2441,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                 or getattr(self, "horizontal_output_owner", None) != AttachmentControlCandidate.SOURCE_WALL
                 or not is_fresh(getattr(self, "horizontal_output_owner_at", None), .30, now)):
             return False
-        # Keep feedback correction separate from the captured vertical feedforward.
-        # Capturing the complete last command as base would add its correction twice.
         self.flip_entry_thrust = self.flip_thrust_value = float(output.thrust)
         self.flip_base_vertical_thrust = base
         self.flip_altitude_m = reference
@@ -2453,19 +2450,19 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                       self.flip_entry_thrust, base, reference)
         return True
 
+    # 原有翻转推力算法：按原有方案计算翻转过程中使用的推力。
     def _legacy_flip_thrust(self):
         if not getattr(self, "flip_thrust_follow_tilt", False):
             return self.hover_thrust * self.flip_thrust_multiplier
         attitude = self._current_quaternion()
         if attitude is None:
-            return self.hover_thrust  # Invalid pose is rejected by the safety gate.
-        # Use the measured thrust-axis tilt, not elapsed trajectory time or yaw.
-        # A vehicle still level must not receive the full wall-facing thrust.
+            return self.hover_thrust
         up = rotate_vector(attitude, (0.0, 0.0, 1.0))
         angle = math.acos(clamp(up[2], -1.0, 1.0))
         blend = self._smoothstep5(clamp(angle / max(abs(self.wall_angle_rad), 1e-6), 0.0, 1.0))
         return self.hover_thrust * (1.0 + (self.flip_thrust_multiplier - 1.0) * blend)
 
+    # 本轮翻转推力：根据当前翻转阶段和配置计算要给出的推力。
     def _flip_thrust(self, now=None):
         legacy = self._legacy_flip_thrust()
         if not getattr(self, "flip_vertical_support_enabled", False):
@@ -2484,7 +2481,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         tilt = math.acos(clamp(rotate_vector(attitude, (0., 0., 1.))[2], -1., 1.))
         blend = self._smoothstep5(clamp((tilt-self.flip_support_fade_start_rad) /
             (self.flip_support_fade_end_rad-self.flip_support_fade_start_rad), 0., 1.))
-        # Fade only out; noisy angle feedback must not reenable height pulling near contact.
         self.flip_support_weight = min(self.flip_support_weight, 1.-blend)
         self.flip_pressure_thrust = legacy
         self.flip_support_thrust = math.nan
@@ -2496,8 +2492,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                 return math.nan
             self.flip_support_thrust = support
             desired = self.flip_support_weight*support + (1.-self.flip_support_weight)*legacy
-        # The first flip target equals the last actually sent approach thrust.
-        # Subsequent correction and pressure transitions share one collective slew bound.
         step = self.flip_thrust_slew_per_s*self.flip_step_dt
         result = clamp(desired, self.flip_thrust_value-step, self.flip_thrust_value+step)
         self.flip_thrust_value = clamp(result, .1, self.max_thrust)
@@ -2505,6 +2499,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         self.flip_thrust_evaluated_at = now
         return self.flip_thrust_value
 
+    # 当前动作目标：根据贴墙阶段选择本轮要请求的姿态和推力等控制量。
     def _candidate(self, now):
         if getattr(self, 'abort_land_requested', False) and not self._flight_ready(now):
             return False, None, math.nan, 0.
@@ -2586,12 +2581,14 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
                 thrust = min(thrust, self.recovery_max_thrust)
         return neutral, quaternion, thrust, progress
 
+    # 控制权申请：判断贴墙流程是否到了需要向输出节点申请控制权的阶段。
     def _acquire_requested(self, now):
         return bool((self.state == WallPerchStatus.STATE_FRONT_WALL_DETECT
                      or (getattr(self, "auto_approach", False) and self.state == WallPerchStatus.STATE_SLOW_APPROACH)
                      or (getattr(self, "manual_approach", False) and self.state == WallPerchStatus.STATE_FLIP_TO_WALL))
                     and self._mode_requested(now) and self._safety_ok(now))
 
+    # 贴墙状态消息：汇总当前动作、传感器反馈、控制目标和未满足的条件。
     def _build_status(self, now):
         status = WallPerchStatus()
         settings = getattr(self, 'incline_settings', None)
@@ -2743,6 +2740,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         self._fill_detach_vertical_status(status)
         return status
 
+    # 贴墙候选指令：把目标值、动作编号和本轮序号装成消息，交给输出节点。
     @staticmethod
     def _build_control_candidate(status, maneuver_id="", control_sequence=0):
         candidate = AttachmentControlCandidate()
@@ -2791,12 +2789,12 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         )
         return candidate
 
+    # 定时入口：锁住本轮反馈后执行一次控制计算，避免计算中途换了读数。
     def _on_timer(self, _event):
-        # A timer tick sees one odometry message and its matching receipt time.
-        # Queue size one drops superseded frames while this short section runs.
         with getattr(self, 'feedback_lock', nullcontext()):
             self._control_cycle(_event)
 
+    # 本轮计算时间：在计算开始时记下时间，结束后清除本轮的临时时间记录。
     def _control_cycle(self, _event):
         now = rospy.Time.now()
         self.detach_range_cycle_at = now
@@ -2805,6 +2803,7 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         finally:
             self.detach_range_cycle_at = None
 
+    # 本轮动作计算：斜面任务走斜面流程，贴墙任务更新反馈、推进状态并发布结果。
     def _control_cycle_at(self, now):
         if self.previous_update_at is None:
             self.control_dt = 0.02
@@ -2819,8 +2818,6 @@ class WallPerchDecisionNode(InclineAttachmentMixin, WallSimpleRecoveryMixin, Wal
         self._prepare_vertical_reference(now)
         self._prepare_horizontal_velocity(now)
         self._prepare_horizontal_equilibrium(now)
-        # Range fault budgets must be visible to the state machine in the same
-        # cycle, rather than first changing while the candidate is built.
         if self._range_task_active():
             self._prepare_range_feedback(now)
         self._update_state_machine(now)

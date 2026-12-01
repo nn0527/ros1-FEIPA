@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ground setup + continuous link guard. No arm or mode-changing services."""
+# 失联保护节点：检查吸顶时失去自动控制信号后的飞控设置。
 import threading
 import json
 import rospy
@@ -9,11 +9,12 @@ from std_msgs.msg import Bool, String
 from px4_wall_ceiling_control.adapters.ceiling_failsafe import CeilingFailsafeTransport, PARAMETERS
 from px4_wall_ceiling_control.freshness import is_fresh_receipt, is_fresh_source
 
-# MAVROS state is normally near 1 Hz; do not invalidate an audit between adjacent heartbeats.
 LINK_STATUS_TIMEOUT_S = 2.0
 
 
+# 吸顶失联保护：在地面检查飞控失去自动控制信号后是否会按要求降落。
 class CeilingFailsafeGuard:
+    # 保护设置：连接飞控、准备发布核验结果，并启动后台参数检查。
     def __init__(self):
         self.lock = threading.RLock()
         self.state = self.received = None
@@ -31,12 +32,14 @@ class CeilingFailsafeGuard:
         rospy.Timer(rospy.Duration(.2), self.publish)
         threading.Thread(target=self.audit_loop, daemon=True).start()
 
+    # 连接检查：确认飞控仍然在线且状态消息没有过期。
     def connected(self):
         now = rospy.Time.now()
         return bool(self.state is not None and self.state.connected
             and is_fresh_receipt(self.received, LINK_STATUS_TIMEOUT_S, now)
             and is_fresh_source(self.state.header.stamp, LINK_STATUS_TIMEOUT_S, now, future_tolerance_s=0.))
 
+    # 飞控状态：记录连接和解锁状态，连接发生变化时更新本轮核验记录。
     def on_state(self, message):
         with self.lock:
             if not self.connected() or not message.connected:
@@ -46,6 +49,7 @@ class CeilingFailsafeGuard:
                 self.reason = '飞控连接变化，失联降落参数需要重新核验'
             self.state, self.received = message, rospy.Time.now()
 
+    # 核验结果：把失联保护是否就绪、原因和各参数的读回结果发出去。
     def publish(self, _event):
         with self.lock:
             if not self.connected():
@@ -68,6 +72,7 @@ class CeilingFailsafeGuard:
                        'reason': self.reason, 'parameters': entries}
             self.status.publish(String(data=json.dumps(payload, ensure_ascii=False, allow_nan=False)))
 
+    # 参数读回记录：把读到的设置和支持情况记到对应的连接轮次。
     def record_readback(self, name, value, epoch, supported=True):
         with self.lock:
             if self.epoch != epoch:
@@ -77,6 +82,7 @@ class CeilingFailsafeGuard:
             self.readbacks[name] = {'actual': value, 'supported': supported,
                                     'read_at': rospy.Time.now().to_sec()}
 
+    # 固件版本：查询飞控版本，判断是否需要检查旧版固件才有的参数。
     def modern_px4(self):
         rospy.wait_for_service('/mavros/vehicle_info_get', timeout=1.)
         response = rospy.ServiceProxy('/mavros/vehicle_info_get', VehicleInfoGet)(
@@ -86,8 +92,9 @@ class CeilingFailsafeGuard:
                     and vehicle.autopilot == 12 and vehicle.available_info & 2):
                 major, minor = (vehicle.flight_sw_version >> 24) & 255, (vehicle.flight_sw_version >> 16) & 255
                 return (major, minor) >= (1, 14)
-        return False  # Unknown firmware may still require COM_OBL_ACT.
+        return False
 
+    # 地面参数检查：在飞控连接且未解锁时核对失联保护设置，有差异就写入并重新读回。
     def audit_loop(self):
         rate = rospy.Rate(.2)
         while not rospy.is_shutdown():
@@ -96,14 +103,13 @@ class CeilingFailsafeGuard:
                     eligible = self.connected() and not self.state.armed and not self.verified
                     epoch = self.epoch
                 if eligible:
-                    # Every write requires fresh connected/disarmed state again.
                     for name, (_, required) in PARAMETERS.items():
                         try:
                             actual = self.transport._exchange(name)
                         except RuntimeError:
                             if name == 'COM_OBL_ACT' and self.modern_px4():
                                 self.record_readback(name, None, epoch, supported=False)
-                                continue  # Removed in modern PX4; required in older firmware when present.
+                                continue
                             raise
                         self.record_readback(name, actual, epoch)
                         if abs(actual-required) > 1e-6:
@@ -111,7 +117,6 @@ class CeilingFailsafeGuard:
                                 if not self.connected() or self.state.armed or self.epoch != epoch:
                                     raise RuntimeError('飞控状态改变，取消地面参数设置')
                                 self.transport._publish(name, required)
-                            # PARAM_SET ACK alone is insufficient; perform a separate fresh read.
                             actual = self.transport._exchange(name)
                             self.record_readback(name, actual, epoch)
                             if abs(actual-required) > 1e-6:

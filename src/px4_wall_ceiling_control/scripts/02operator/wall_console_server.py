@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local HTTP page + SSH JSON bridge. --bridge runs only on the ROS machine."""
+# 机器人端后台：管理测试进程，并在网页控制台与 ROS 之间传递命令和状态。
 import argparse
 import json
 import math
@@ -15,23 +15,22 @@ import threading
 import time
 import xmlrpc.client
 from urllib.parse import urlsplit
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PACKAGE = Path(__file__).resolve().parents[2]
-# Keep Catkin's relay package first: it exposes both generated msg/ and source
-# modules. The source fallback is only needed on the Windows HTTP host.
 sys.path.append(str(PACKAGE / "src"))
 from px4_wall_ceiling_control.wall_console import ConsoleState, DEFAULT_CONFIG, STABLE_PORTS, finite_json, launch_arguments, validate_config, migrate_legacy_ports
 
 
+# 主节点查询连接：给控制台查询 ROS 主节点的网络请求设置超时。
 class MasterTransport(xmlrpc.client.Transport):
-    """Bound each master request without changing rospy's global socket timeout."""
+    # 连接超时：创建查询连接并限制等待时间。
     def make_connection(self, host):
         connection = super().make_connection(host)
         connection.timeout = 1.0
         return connection
 
 
+# ROS 注册表：查询当前有哪些发布者、订阅者和服务。
 def master_system_state():
     try:
         with xmlrpc.client.ServerProxy(os.environ.get("ROS_MASTER_URI", "http://localhost:11311"),
@@ -44,8 +43,9 @@ def master_system_state():
     return None
 
 
+# 机器人端后台：启动和停止测试程序，读取飞控反馈，并转发操作者的请求。
 class RemoteRuntime:
-    """ROS actions remain on the Pi. Starting never arms or requests a mode."""
+    # 后台设置：准备进程记录、状态缓存和后台监视任务。
     def __init__(self):
         self.state = ConsoleState()
         self.command_ack_lock = threading.Lock()
@@ -66,16 +66,18 @@ class RemoteRuntime:
         self.state.event("SSH 已连接；等待启动基础程序")
         threading.Thread(target=self.observe_existing, daemon=True).start()
 
+    # 节点清单：查询当前已在 ROS 中注册的节点。
     @staticmethod
     def nodes():
         state = master_system_state()
         return {node for group in state for _, nodes in group for node in nodes} if state is not None else set()
 
+    # 主节点响应检查：确认 ROS 主节点能否回答查询。
     @staticmethod
     def master_alive():
-        # An empty graph is still a live master, especially while rosout starts.
         return master_system_state() is not None
 
+    # 主节点端口检查：查看配置的 ROS 主节点地址是否能建立连接。
     @staticmethod
     def master_listening():
         target = urlsplit(os.environ.get("ROS_MASTER_URI", "http://localhost:11311"))
@@ -85,8 +87,8 @@ class RemoteRuntime:
         except OSError:
             return False
 
+    # 主节点准备：优先使用现有主节点，需要时启动并等待它就绪。
     def ensure_ros_master(self, timeout=10):
-        """Reuse a live master; serialize console startup and tolerate a race winner."""
         if self.master_alive():
             return
         import fcntl
@@ -122,6 +124,7 @@ class RemoteRuntime:
                     spawned = True
                 time.sleep(.2)
 
+    # 子进程启动：运行指定命令并记下进程，供检查和停止时使用。
     def spawn(self, name, args):
         if getattr(self, "stop_requested", False):
             raise ValueError("启动已取消：已请求终止现有进程")
@@ -130,6 +133,7 @@ class RemoteRuntime:
             self.children[name] = subprocess.Popen(args, stdout=out, stderr=out, start_new_session=True)
         self.state.event("启动 " + name + "；日志 " + str(log))
 
+    # 串口占用检查：找出当前正在使用指定设备的进程。
     @staticmethod
     def port_owners(port):
         owners = set()
@@ -142,9 +146,8 @@ class RemoteRuntime:
                 continue
         return sorted(owners)
 
+    # 雷达启动准备：检查串口占用和飞控状态，在允许时复位雷达读数。
     def prepare_lidars(self):
-        # Only the disarmed startup path may reset a measurement. Old readers
-        # can survive a ROS master restart, so node names alone are insufficient.
         ports = [("ceiling_port", "ceiling_lidar_node"), ("front_port", "front_lidar_node")]
         for key, _ in ports:
             owners = self.port_owners(self.state.config[key])
@@ -175,6 +178,7 @@ class RemoteRuntime:
                 continue
             self.state.event("已复位雷达测量: " + self.state.config[key] + "；新节点将重新启动测距")
 
+    # 已有程序检查：查看正在运行的 ROS 程序并更新后台记录。
     def observe_existing(self):
         while self.ros is None:
             try:
@@ -185,15 +189,15 @@ class RemoteRuntime:
                 pass
             time.sleep(1)
 
+    # 遥测配置入口：安排设置飞控反馈频率。
     def configure_telemetry(self):
         with self.telemetry_lock:
             self.telemetry_attempt_at = time.monotonic()
             self._configure_telemetry()
 
+    # 飞控反馈频率：向飞控请求测试台需要的遥测消息。
     def _configure_telemetry(self):
-        # Lower serial bandwidth scales PX4's default 1 Hz estimator stream
-        # below the existing freshness limit. Request more samples, keeping
-        # the controller's timeout unchanged. Never configure an armed FCU.
+        # 地面操作检查：每次设置前确认飞控仍已连接且未解锁。
         def require_disarmed():
             flight = self.state.snapshot()["status"]["state"]
             if not flight["fresh"] or not flight["value"].get("connected") or flight["value"].get("armed"):
@@ -216,8 +220,8 @@ class RemoteRuntime:
         self.state.event("已请求 ESTIMATOR_STATUS 5 Hz；实际频率仍由飞控链路带宽决定")
         self.state.event("已请求 ATTITUDE_TARGET 10 Hz，用于匹配 ALTCTL 接管推力")
 
+    # 遥测维护：飞控重连后，在未解锁时重新申请需要的反馈。
     def maintain_telemetry(self):
-        """Restore the volatile stream request after FCU/SSH reconnect, disarmed only."""
         status = self.state.snapshot()["status"]
         flight = status["state"]
         connected = bool(flight["fresh"] and flight["value"].get("connected"))
@@ -225,8 +229,6 @@ class RemoteRuntime:
         self.telemetry_connected = connected
         if not connected or flight["value"].get("armed"):
             return
-        # Retry a rejected/lost request or a stream that fell back to its low
-        # default rate. Do not flood commands while the FCU is booting.
         if time.monotonic() - self.telemetry_attempt_at < 10.0:
             return
         if reconnected or not status["estimator"]["fresh"]:
@@ -235,8 +237,8 @@ class RemoteRuntime:
             except Exception as error:
                 self.state.event("估计器遥测频率恢复失败，将在未解锁时重试: " + str(error)[:200])
 
+    # 后台 ROS 连接：建立指令和状态的话题连接，让网页能发送请求并查看反馈。
     def init_ros(self):
-        # Only one thread initializes rospy, including a concurrent start request.
         with self.init_lock:
             if self.ros is not None:
                 return
@@ -274,6 +276,7 @@ class RemoteRuntime:
             self.ros = rospy
             threading.Thread(target=self.monitor, daemon=True).start()
 
+    # 状态消息分发：按话题整理飞控、雷达和任务反馈，更新网页能看到的状态。
     def callback(self, msg, name):
         if name == "state":
             value = {"connected": msg.connected, "armed": msg.armed, "mode": msg.mode}
@@ -297,7 +300,6 @@ class RemoteRuntime:
             stamp = getattr(msg, "recovery_lock_time", None)
             value["recovery_lock_time"] = stamp.to_sec() if hasattr(stamp, "to_sec") else 0.
         elif name == "wall_sensor_fusion":
-            # Parameter ACKs are not proof that the EKF fused a measurement.
             value = {key: getattr(msg, key) for key in (
                 "enabled", "phase", "episode_id", "snapshot_valid", "restore_required",
                 "parameters_restored", "control_ready", "original_flow", "original_range",
@@ -344,15 +346,16 @@ class RemoteRuntime:
                 "incline_active", "incline_ready", "incline_phase", "incline_fault_reason", "incline_thrust_limit")})
         self.state.update(name, finite_json(value))
 
+    # 飞行日志：筛选与当前测试相关的 ROS 日志，记入控制台事件记录。
     def roslog(self, msg):
         if msg.level >= 4 and msg.name in ("/ceiling_attachment_decision_node", "/flight_mode_manager_node", "/wall_perch_decision_node",
                 "/attachment_output_mux_node", "/terminal_operator_node", "/mavros"):
-            # Keep repeated MAVROS warnings from burying operator events.
             now = time.monotonic()
             if not hasattr(self, "last_warning") or now - self.last_warning > 2:
                 self.last_warning = now
                 self.state.event(msg.name + ": " + msg.msg[:350], "error" if msg.level >= 8 else "warning")
 
+    # 运行情况检查：核对关键节点、话题和反馈，汇总当前测试程序的状态。
     def inspect_runtime(self):
         required = {"/mavros", "/terminal_operator_node", "/flight_mode_manager_node",
                     "/attachment_output_mux_node", "/wall_perch_decision_node", "/sensor_range_manager_node",
@@ -402,9 +405,8 @@ class RemoteRuntime:
                 "enabled": bool(enabled), "test_profile": profile, "nodes": sorted(nodes),
                 "missing": sorted(required - nodes), "logger": "/attachment_flight_logger" in nodes}
 
+    # 进程故障提示：结合实际运行的节点判断是否需要报告启动或退出异常。
     def update_process_errors(self, runtime):
-        """Report the live ROS instance rather than an obsolete launcher PID."""
-        # An intentional stop (including failed cleanup) owns its error state.
         if getattr(self, "stop_requested", False):
             return
         mavros_error = "mavros 无响应，请查看启动日志"
@@ -425,7 +427,6 @@ class RemoteRuntime:
                         self.state.launch_error = ""
                 else:
                     self.state.launch_error = error
-            # Continue checking a replacement even after its old PID is discarded.
             if mavros_present and not mavros_live and not self.state.starting:
                 if not self.state.launch_error or self.state.launch_error == mavros_error:
                     self.state.launch_error = mavros_error
@@ -433,6 +434,7 @@ class RemoteRuntime:
                     mavros_error, "mavros 已退出，请查看启动日志"):
                 self.state.launch_error = ""
 
+    # 后台巡检：定期检查运行状态并更新反馈。
     def monitor(self):
         while not self.ros.is_shutdown():
             try:
@@ -445,6 +447,7 @@ class RemoteRuntime:
                 self.state.update("runtime", {"enabled": False, "error": str(error)[:200]})
             time.sleep(1)
 
+    # 启动请求：检查测试配置和当前状态，安排后台执行启动。
     def start(self, config):
         if getattr(self, "repairing", False):
             raise ValueError("正在执行地面恢复，请等待 MAVROS 重启结果")
@@ -455,8 +458,6 @@ class RemoteRuntime:
             raise ValueError("上次停止未完成，请重新停止基础链路并通过核验后再启动")
         self.stop_requested = False
         config = validate_config(migrate_legacy_ports(config))
-        # After SSH reconnection, inspect the already-running nodes before
-        # the first monitor tick; never attempt a duplicate launch.
         if self.ros is None and self.nodes():
             self.init_ros()
         with self.state.lock:
@@ -477,8 +478,6 @@ class RemoteRuntime:
                 self.state.launch_error = ""
                 return {"message": "基础程序已运行，无需重复启动"}
             flight = self.state.snapshot()["status"]["state"]
-            # Stopped MAVROS leaves a cached heartbeat. Bootstrap MAVROS first;
-            # start_worker still requires NEW connected/disarmed feedback before controls.
             if flight["fresh"] and flight["value"] and flight["value"].get("armed"):
                 raise ValueError("请在未解锁且飞控状态有效时启动基础程序")
             self.state.config = config
@@ -488,11 +487,13 @@ class RemoteRuntime:
         self.startup_thread.start()
         return {"message": "开始启动 MAVROS 与贴墙基础程序"}
 
+    # 飞控通信隔离检查：确认 MAVROS 与任务进程符合独立运行的要求。
     def require_mavros_task_isolation(self):
         blacklist = self.ros.get_param("/mavros/plugin_blacklist", [])
         if not isinstance(blacklist, list) or not {"waypoint", "geofence", "rallypoint"}.issubset(blacklist):
             raise ValueError("MAVROS未停用任务同步插件；请在上锁后终止并重新启动基础程序")
 
+    # 实际启动流程：准备 ROS、飞控通信和雷达，再启动本轮测试节点。
     def start_worker(self):
         try:
             nodes = self.nodes()
@@ -521,7 +522,6 @@ class RemoteRuntime:
                 raise ValueError("已运行 MAVROS 的串口配置与页面不一致")
             else:
                 self.state.event("复用已运行的唯一 MAVROS 实例")
-            # A connected flight state must establish disarmed status before output-capable nodes launch.
             deadline = time.monotonic() + 25
             while True:
                 if self.stop_requested:
@@ -537,7 +537,6 @@ class RemoteRuntime:
             self.require_mavros_task_isolation()
             self.configure_telemetry()
             self.prepare_lidars()
-            # Starting sensors takes time; recheck before creating output nodes.
             item = self.state.snapshot()["status"]["state"]
             if not item["fresh"] or not item["value"]["connected"] or item["value"]["armed"]:
                 raise ValueError("飞控状态已变化，贴墙基础链路未启动；请在未解锁状态重试")
@@ -560,9 +559,9 @@ class RemoteRuntime:
         finally:
             self.state.starting = False
 
+    # 通信进程冲突：查找可能仍占用飞控设备或发布控制输出的 MAVROS 进程。
     @staticmethod
     def mavros_process_conflicts():
-        """An unresponsive process may still own a port or publish control output."""
         control_names = {"attachment_output_mux_node", "flight_mode_manager_node"}
         conflicts = []
         for item in Path("/proc").glob("[0-9]*/cmdline"):
@@ -578,14 +577,15 @@ class RemoteRuntime:
                 conflicts.append(int(item.parent.name))
         return sorted(conflicts)
 
+    # 残留通信清理：处理妨碍重新建立飞控连接的旧进程。
     @staticmethod
     def cleanup_stale_mavros():
-        # Keep ROS XMLRPC and its socket settings out of the feedback process.
         code = ("import rosnode, rosgraph; "
                 "rosnode.cleanup_master_blacklist(rosgraph.Master('/mavros_connection_repair'), ['/mavros'])")
         subprocess.run([sys.executable, "-c", code], stdout=subprocess.PIPE,
                        stderr=subprocess.PIPE, timeout=5, check=True)
 
+    # 飞控连接修复入口：检查当前状态，安排后台重新建立通信。
     def repair_mavros(self, config=None):
         if (config or {}).get("grounded_confirmed") is not True:
             raise ValueError("请先确认飞机已落地、未解锁且电机停止")
@@ -605,6 +605,7 @@ class RemoteRuntime:
         threading.Thread(target=self.repair_mavros_worker, daemon=True).start()
         return {"message": "地面恢复已开始：停止旧链路后重启 MAVROS；成功后请手动启动基础链路"}
 
+    # 地面修复条件：核对当前飞控和任务状态是否允许修复通信。
     def ensure_mavros_repair_state(self):
         snapshot = self.state.snapshot()
         flight = snapshot["status"]["state"]
@@ -615,10 +616,9 @@ class RemoteRuntime:
         if runtime.get("enabled") or (phase["fresh"] and phase["value"] not in (None, "IDLE", "LOCKED")):
             raise ValueError("控制链路已进入运行状态，取消连接修复")
 
+    # 实际修复流程：清理通信冲突、重新启动 MAVROS，并检查连接结果。
     def repair_mavros_worker(self):
         try:
-            # Use the same verified cleanup as Stop. Never create a second serial
-            # reader or resume an old operator request after reconnecting the FCU.
             self.stop({"grounded_confirmed": True}, _repair=True)
             self.stop_requested = False
             self.ensure_mavros_repair_state()
@@ -635,7 +635,6 @@ class RemoteRuntime:
             self.ensure_ros_master()
             self.init_ros()
             if "/mavros" in self.nodes():
-                # Check again immediately before removing only this registration.
                 if self.mavros_alive() or self.mavros_process_conflicts() or self.port_owners(port):
                     raise ValueError("MAVROS 或串口状态已变化，取消修复；请刷新后重试")
                 self.ensure_mavros_repair_state()
@@ -682,12 +681,10 @@ class RemoteRuntime:
                 self.repairing = False
 
 
+    # 通信节点检查：确认注册的 MAVROS 节点还能实际响应。
     @staticmethod
     def mavros_alive():
-        """A ROS master registration can outlive the actual serial reader."""
         try:
-            # rosnode CLI exits 0 even when ping returns False. Convert its
-            # boolean result to an explicit process exit status instead.
             code = "import rosnode, sys; sys.exit(0 if rosnode.rosnode_ping('/mavros', max_count=1, verbose=False, skip_cache=True) else 1)"
             result = subprocess.run([sys.executable, "-c", code],
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=4)
@@ -695,6 +692,7 @@ class RemoteRuntime:
         except (subprocess.TimeoutExpired, OSError):
             return False
 
+    # 飞控设备检查：核对 MAVROS 使用的连接地址是否和配置一致。
     def fcu_url_matches(self, expected):
         actual = self.ros.get_param("/mavros/fcu_url", "")
         if actual == expected:
@@ -707,6 +705,7 @@ class RemoteRuntime:
         except (ValueError, TypeError):
             return False
 
+    # 操作回执：收到操作节点的回复后，按请求编号找到对应的等待者。
     def _on_terminal_ack(self, message):
         try:reply=json.loads(message.data)
         except (ValueError,TypeError):return
@@ -715,8 +714,9 @@ class RemoteRuntime:
             slot=self.command_acks.get(reply.get("id"))
             if slot is not None:
                 slot["reply"]=reply
-                slot["event"].set()  # Do not acquire ConsoleState.lock: the request holds it while awaiting this ACK.
+                slot["event"].set()
 
+    # 操作请求：发出带编号的命令并等待操作节点确认结果。
     def _publish_terminal_request(self, command, **fields):
         node = "吸顶" if command == "ceiling" else "终端"
         if not self.publisher or self.publisher.get_num_connections()==0:
@@ -732,6 +732,7 @@ class RemoteRuntime:
         finally:
             with self.command_ack_lock:self.command_acks.pop(request_id,None)
 
+    # 吸附启动命令：通过统一操作入口发送指定任务的命令并检查回复。
     def _publish_ceiling_request(self, command):
         reply = self._publish_terminal_request(command)
         if (reply.get("accepted") is not True or reply.get("mode") != {"ceiling": 2, "wall": 3, "incline": 5}[command]
@@ -741,6 +742,7 @@ class RemoteRuntime:
             raise error
         return reply
 
+    # 遥控任务选择：把网页选中的任务发给操作节点并检查是否被接受。
     def select_rc_mode(self, config):
         mode = (config or {}).get("mode")
         if mode not in ("ceiling", "wall", "incline"):
@@ -756,6 +758,7 @@ class RemoteRuntime:
                 raise ValueError(reply.get("reason", "终端节点未确认 CH12 目标"))
             return {"message": "已选择测试台模式"}
 
+    # 斜面动作检查：根据当前反馈判断能否开始斜面任务或申请脱离。
     def _incline_gate(self, detach=False):
         snapshot = self.state.snapshot()
         status = snapshot["status"]
@@ -775,6 +778,7 @@ class RemoteRuntime:
         elif not (wall.get("incline_ready") and flight.get("mode") == "POSCTL" and status["owner"]["value"] == 0 and status["operator"]["value"].get("mode") in (0, 1) and status["phase"]["value"] == "IDLE"):
             raise ValueError("斜面未标定/未启用，或当前存在控制任务")
 
+    # 斜面启动：检查条件后发送进入斜面任务的请求。
     def incline(self):
         with self.state.lock:
             self._incline_gate()
@@ -782,20 +786,24 @@ class RemoteRuntime:
             self.state.event("斜面请求已确认，等待接近准入")
             return {"message": "斜面节点已接收", "request": reply}
 
+    # 斜面脱离：确认当前任务允许脱离，再发出离开斜面的请求。
     def incline_detach(self):
         with self.state.lock:
             self._incline_gate(detach=True)
             self._publish_detach_request("incline")
             return {"message": "斜面脱离请求已提交，等待 RETURN 反馈"}
 
+    # 吸顶启动：通过控制台状态检查后，把吸顶请求发给操作节点。
     def ceiling(self):
         self.state.send_ceiling(self._publish_ceiling_request)
         return {"message":"吸顶节点已确认接收；正在ALTCTL下等待距离和接管条件", "request":self.state.ceiling_request}
 
+    # 离顶请求：按当前吸顶任务的状态申请脱离天花板。
     def ceiling_detach(self):
         self.state.send_ceiling_detach(lambda _: self._publish_detach_request("ceiling"))
         return {"message": "离顶请求已提交；等待吸顶节点确认"}
 
+    # 吸顶交回：发送本轮交回飞手的确认请求。
     def ceiling_handover(self, config):
         lock_time = (config or {}).get("recovery_lock_time")
         with self.state.lock:
@@ -810,20 +818,24 @@ class RemoteRuntime:
             self.state.event("测试台已确认顶吸交回请求，等待飞控反馈 POSCTL")
             return {"message": "交回请求已受理，等待飞控确认 POSCTL"}
 
+    # 贴墙启动：通过控制台状态检查后发送贴墙请求。
     def wall(self):
         self.state.send_wall(self._publish_ceiling_request)
         return {"message": "贴墙请求已提交；保持遥控模式稳定飞行，距离及速度反馈条件满足后接管接近"}
 
+    # 离墙请求：检查当前贴墙状态并申请离墙。
     def detach(self):
         self.state.send_detach(lambda _: self._publish_detach_request("wall"))
         return {"message": "离墙请求已发送；控制节点等待连续稳定后旋转，8 秒未满足会取消"}
 
+    # 脱离命令：注明要脱离的任务，发出请求并检查回执。
     def _publish_detach_request(self, mode):
         reply = self._publish_terminal_request("detach", mode=mode)
         if reply.get("accepted") is not True:
             raise ValueError(reply.get("reason", "终端节点未确认脱离请求"))
 
 
+    # 人工接管请求：调用遥控接管服务并读取处理结果。
     def rc_takeover(self):
         from std_srvs.srv import Trigger
         if self.ros is None:
@@ -835,6 +847,7 @@ class RemoteRuntime:
         self.state.event(reply.message)
         return {"message": reply.message}
 
+    # 取消等待：通知任务结束本轮接管前的等待。
     def cancel_wait(self):
         with self.state.lock:
             if not self.state.snapshot()["can_cancel_wait"]:
@@ -845,8 +858,8 @@ class RemoteRuntime:
             self.state.event("已请求取消手动接近等待；以模式阶段反馈为准")
         return {"message": "取消等待已提交；仅等待阶段接受，开始接管后不会中断动作"}
 
+    # 停止测试进程：重新核对进程身份后，关闭本轮测试程序和它们启动的子进程。
     def stop_processes(self):
-        """Take a fresh inventory, including alternate paths and launch children."""
         keep_telemetry = bool(getattr(self, "stop_keep_telemetry", False))
         scripts = {p.name for p in (PACKAGE / "scripts").rglob("*.py")}
         scripts -= {"wall_console_server.py", "ceiling_wall_console.py", "wall_console.py"}
@@ -879,7 +892,6 @@ class RemoteRuntime:
                     targets[pid] = original
             except (FileNotFoundError, ProcessLookupError):
                 continue
-        # A launcher can have children with unrelated executable names.
         changed = True
         while changed:
             changed = False
@@ -896,15 +908,18 @@ class RemoteRuntime:
                     changed = True
         return {pid: original for pid, original in targets.items() if pid not in telemetry}
 
+    # 残留节点清理：检查 ROS 注册表，处理停止后仍然残留的测试节点。
     @staticmethod
     def stop_ros_residuals(keep_telemetry=False):
-        """Independent graph check catches nodes missed by the process matcher."""
+        # 清理时的网络连接：给查询或关闭残留节点的请求设置超时。
         class TimeoutTransport(xmlrpc.client.Transport):
+            # 清理连接超时：限制连接残留节点时的等待时间。
             def make_connection(self, host):
                 connection = super().make_connection(host)
                 connection.timeout = .4
                 return connection
 
+        # 节点远程接口：按给定地址创建带超时的查询连接。
         def proxy(uri):
             return xmlrpc.client.ServerProxy(uri, transport=TimeoutTransport())
 
@@ -913,7 +928,7 @@ class RemoteRuntime:
         try:
             code, message, state = master.getSystemState(caller)
         except ConnectionRefusedError:
-            return []  # No master; process and serial checks still apply.
+            return []
         if code != 1:
             raise ValueError("停止后无法核验 ROS 节点：" + str(message))
         topics = {"/mavros/state", "/mavros/setpoint_raw/attitude",
@@ -932,9 +947,8 @@ class RemoteRuntime:
             names.discard("/mavros")
         remaining = []
 
+        # 失效节点登记：核对节点地址，清理无法连接的旧节点留下的注册信息。
         def cleanup_refused(name, uri):
-            # Capture service endpoints before modifying registrations. Never
-            # resolve a replacement node's endpoints during cleanup.
             code, message, graph = master.getSystemState(caller)
             if code != 1:
                 raise ValueError("无法读取残留注册：" + str(message))
@@ -973,7 +987,7 @@ class RemoteRuntime:
         for name in sorted(names):
             code, _, uri = master.lookupNode(caller, name)
             if code == -1:
-                continue  # Unregistered during verification.
+                continue
             if code != 1:
                 raise ValueError("无法核验节点注册：" + name)
             try:
@@ -991,6 +1005,7 @@ class RemoteRuntime:
                 raise ValueError("无法确认节点已停止：" + name + "；" + str(error))
         return remaining
 
+    # 停止结果检查：确认测试相关的进程和节点是否已经退出。
     def verify_stopped(self):
         keep_telemetry = bool(getattr(self, "stop_keep_telemetry", False))
         remaining = self.stop_processes()
@@ -1005,17 +1020,14 @@ class RemoteRuntime:
             if owners:
                 failures.append(self.state.config[key] + " 仍被 PID " + str(owners) + " 占用")
         for name, child in self.children.items():
-            # stop() deliberately preserves the shared ROS master.
             if name not in ({"roscore", "mavros"} if keep_telemetry else {"roscore"}) and child.poll() is None:
                 failures.append("启动进程仍存活: " + name)
         if failures:
             raise ValueError("停止未完成；" + "；".join(failures))
 
+    # 整体停止：结束当前测试流程，清理残留并更新控制台状态。
     def stop(self, config=None, _repair=False):
-        """Stop this console's test pipeline, preserving ROS master and SSH."""
         resume_rc = bool(getattr(self, "rc_startup_enabled", False) and not _repair)
-        # A dead/unresponsive transport must be cleaned up as well; preserving
-        # its launcher would prevent telemetry bootstrap after a verified Stop.
         keep_transport = resume_rc and self.mavros_alive()
         with self.state.lock:
             if getattr(self, "repairing", False) and not _repair:
@@ -1033,19 +1045,17 @@ class RemoteRuntime:
                 raise ValueError("飞控反馈过期；需明确确认飞机已落地且电机停止，才可清理异常进程")
             self.stopping = True
             self.stop_requested = True
-            # Normal Stop retains only transport when RC startup is installed.
-            # Ground connection recovery must still stop and replace MAVROS.
             self.stop_keep_telemetry = keep_transport
             keep_telemetry = self.stop_keep_telemetry
         try:
             targets = self.stop_processes()
+            # 进程身份确认：核对进程号对应的命令行是否仍与检查时相同。
             def alive(pid, original):
                 try:
                     return Path('/proc', str(pid), 'cmdline').read_bytes() == original
                 except OSError:
                     return False
             for sig, delay in ((signal.SIGINT, 3.0), (signal.SIGTERM, 2.0), (signal.SIGKILL, 2.0)):
-                # Include replacements/children created after the first scan.
                 targets.update(self.stop_processes())
                 for pid, original in list(targets.items()):
                     if alive(pid, original):
@@ -1078,12 +1088,10 @@ class RemoteRuntime:
                 self.state.launch_error = ""
             with self.state.lock:
                 if keep_telemetry:
-                    # Keep live FCU/RC feedback; remove every stopped business
-                    # producer so old task/kill/sensor samples cannot authorize actions.
                     telemetry_samples = {"state", "rc", "odom", "estimator", "battery"}
                     self.state.samples = {k: v for k, v in self.state.samples.items() if k in telemetry_samples}
                 else:
-                    self.state.samples.clear()  # Removed producers must not leave stale action state.
+                    self.state.samples.clear()
             self.state.update("runtime", self.inspect_runtime() if self.ros else {"enabled": False, "nodes": [], "missing": []})
             if resume_rc:
                 self.stop_requested = False
@@ -1104,12 +1112,15 @@ class RemoteRuntime:
             self.stop_keep_telemetry = False
 
 
+# 桥接入口：把当前进程的输入输出接到机器人端的共享服务。
 def bridge_main():
     from px4_wall_ceiling_control.shared_bridge import relay
     relay(str(Path(__file__).resolve()))
 
 
+# 远程通信：通过 SSH 与机器人交换状态和操作请求。
 class SSHTransport:
+    # 远程连接设置：准备连接状态、待回复的请求和后台通信线程。
     def __init__(self, args):
         self.args = args
         self.password = os.environ.pop("WALL_CONSOLE_SSH_PASSWORD", None) if getattr(args, "ssh_auth", "key") == "password" else None
@@ -1129,6 +1140,7 @@ class SSHTransport:
         self.stderr_tail = ""
         threading.Thread(target=self.connect_loop, daemon=True).start()
 
+    # 远程连接循环：连接机器人并读取回复，断开后尝试重新连接。
     def connect_loop(self):
         import paramiko
         while True:
@@ -1142,7 +1154,7 @@ class SSHTransport:
                                timeout=8, auth_timeout=8)
                 client.get_transport().set_keepalive(5)
                 source = self.args.remote_workspace + "/devel/setup.bash"
-                worker = self.args.remote_workspace + "/src/px4_wall_ceiling_control/scripts/operator/wall_console_server.py"
+                worker = self.args.remote_workspace + "/src/px4_wall_ceiling_control/scripts/02operator/wall_console_server.py"
                 script = "source /opt/ros/noetic/setup.bash && source " + shlex.quote(source) + " && exec python3 " + shlex.quote(worker) + " --bridge"
                 command = "docker exec -i " + shlex.quote(self.args.container) + " bash -lc " + shlex.quote(script)
                 stdin, stdout, stderr = client.exec_command(command)
@@ -1152,6 +1164,7 @@ class SSHTransport:
                     self.arrived = 0.0
                     stdin.write(json.dumps({"client": self.session_id, "label": os.environ.get("COMPUTERNAME", "Windows"), "push": self.push_enabled}) + "\n")
                     stdin.flush()
+                # 辅助输出读取：持续取走远端输出，避免输出积压。
                 def drain(stream):
                     for line in stream:
                         self.stderr_tail = (self.stderr_tail + line)[-2000:]
@@ -1181,6 +1194,7 @@ class SSHTransport:
                 client.close()
             time.sleep(3)
 
+    # 连接保活：定时发送心跳，让远端知道控制台仍然在线。
     def keepalive_loop(self):
         while True:
             time.sleep(2)
@@ -1192,6 +1206,7 @@ class SSHTransport:
                     except OSError:
                         pass
 
+    # 网页状态：把最近收到的机器人反馈和连接情况整理成页面数据。
     def status(self, config):
         with self.lock:
             result = json.loads(json.dumps(self.snapshot))
@@ -1201,7 +1216,6 @@ class SSHTransport:
             runtime = result["status"]["runtime"]
             if connected and runtime["fresh"] and runtime["value"] and runtime["value"].get("enabled"):
                 config = validate_config(result["config"])
-            # Account for transport delay in every ROS freshness decision.
             for item in result["status"].values():
                 if item["age_s"] is not None:
                     item["age_s"] += age or 0
@@ -1259,6 +1273,7 @@ class SSHTransport:
                                     ("ssh_port", "container", "remote_workspace")}
             return result
 
+    # 远程操作请求：发送带编号的动作，等待回复或报告超时。
     def request(self, action, config=None):
         identifier = secrets.token_hex(12)
         event = threading.Event()
@@ -1298,16 +1313,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--bridge", action="store_true")
     parser.add_argument("--shared-service", action="store_true")
-    parser.add_argument("--port", type=int, default=8787)
-    parser.add_argument("--ssh-host", default="192.168.50.66")
-    parser.add_argument("--ssh-port", type=int, default=22)
-    parser.add_argument("--ssh-user", default="pi")
-    parser.add_argument("--ssh-auth", choices=("key", "password"), default="key")
-    parser.add_argument("--ssh-key", default=str(Path.home() / ".ssh/id_ed25519_wallrobot"))
-    parser.add_argument("--known-hosts", default=str(Path.home() / ".ssh/known_hosts"))
-    parser.add_argument("--container", default="ros1_noetic")
-    parser.add_argument("--remote-workspace", default="/root/ros_ws")
-    parser.add_argument("--settings", default=str(Path.home() / ".codex/wall-console/settings.json"))
     options = parser.parse_args()
     if options.shared_service:
         from px4_wall_ceiling_control.shared_bridge import serve

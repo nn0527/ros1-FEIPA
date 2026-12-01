@@ -3,10 +3,10 @@
 本文汇总 AT9S Pro 的通道分配、`CH8`/`CH12` 任务操作、未解锁启动手势、`CH12` 停止
 基础链路、遥控姿态修正与一键接管。
 
-- 操作门：`scripts/operator/terminal_operator_node.py`
+- 操作门：`scripts/02operator/terminal_operator_node.py`
 - 启动绑定：`src/px4_wall_ceiling_control/rc_startup.py`、`config/rc_startup.json`
 - 接管适配：`src/px4_wall_ceiling_control/adapters/rc_takeover.py`
-- 接管入口：`scripts/operator/rc_takeover.py`
+- 接管入口：`scripts/02operator/rc_takeover.py`
 
 ## 1. 实测通道分配
 
