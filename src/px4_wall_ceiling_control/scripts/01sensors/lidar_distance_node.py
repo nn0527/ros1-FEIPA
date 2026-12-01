@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Serial adapter for one L1 range sensor or the legacy dual-range prototype."""
 
 import math
 import re
@@ -12,6 +11,7 @@ from std_msgs.msg import String
 
 
 class LidarInputError(ValueError):
+    # 雷达报错信息：记下错误编号、类型和原因，方便查看日志。
     def __init__(self, code, description, kind="sensor"):
         self.code = code
         self.kind = kind
@@ -19,12 +19,15 @@ class LidarInputError(ValueError):
 
 
 class LidarDistanceNode:
+    # 雷达设置：读取串口和测距范围，准备发送距离和报错信息。
     def __init__(self):
         self.serial_port = str(rospy.get_param("~serial_port", ""))
         self.baudrate = int(rospy.get_param("~baudrate", 38400))
         self.serial_timeout_s = float(rospy.get_param("~serial_timeout_s", 0.2))
         self.data_timeout_s = float(rospy.get_param("~data_timeout_s", 0.60))
-        self.input_format = str(rospy.get_param("~input_format", "l1_ascii"))
+        input_format = rospy.get_param("~input_format", "l1_ascii")
+        if input_format != "l1_ascii":
+            raise ValueError("unsupported input_format: {}".format(input_format))
         self.startup_command = str(rospy.get_param("~startup_command", "iACM"))
         self.halt_on_shutdown = bool(rospy.get_param("~halt_on_shutdown", False))
         self.input_scale_to_m = float(rospy.get_param("~input_scale_to_m", 1.0))
@@ -33,13 +36,6 @@ class LidarDistanceNode:
         self.field_of_view_rad = float(
             rospy.get_param("~field_of_view_rad", 0.035)
         )
-        self.ceiling_frame_id = rospy.get_param(
-            "~ceiling_frame_id", "ceiling_lidar_link"
-        )
-        self.wall_frame_id = rospy.get_param("~wall_frame_id", "wall_lidar_link")
-
-        # range_topic/frame_id are the preferred interface for one physical L1.
-        # The old ceiling/wall names remain available for legacy_pair recordings.
         self.range_topic = rospy.get_param(
             "~range_topic",
             rospy.get_param("~ceiling_range_topic", "/sensor/ceiling/raw"),
@@ -52,41 +48,10 @@ class LidarDistanceNode:
         )
         diagnostic_topic = self.range_topic.rsplit("/", 1)[0] + "/diagnostic"
         self.diagnostic_publisher = rospy.Publisher(diagnostic_topic, String, queue_size=10, latch=True)
-        if self.input_format == "legacy_pair":
-            ceiling_topic = rospy.get_param(
-                "~ceiling_range_topic", "/sensor/ceiling/raw"
-            )
-            wall_topic = rospy.get_param("~wall_range_topic", "/sensor/front/raw")
-            self.ceiling_publisher = rospy.Publisher(
-                ceiling_topic, Range, queue_size=10
-            )
-            self.wall_publisher = rospy.Publisher(wall_topic, Range, queue_size=10)
 
-    @staticmethod
-    def decode_legacy_pair(raw_line):
-        """Decode the temporary `ceiling=1.2,wall=0.8` or `1.2,0.8` format."""
-        text = raw_line.decode("ascii", errors="strict").strip()
-        if not text:
-            raise ValueError("empty frame")
-
-        parts = [part.strip() for part in text.split(",")]
-        if len(parts) != 2:
-            raise ValueError("expected two comma-separated distances")
-
-        if "=" in parts[0] or "=" in parts[1]:
-            values = {}
-            for part in parts:
-                key, value = part.split("=", 1)
-                values[key.strip().lower()] = float(value.strip())
-            if "ceiling" not in values or "wall" not in values:
-                raise ValueError("named frame requires ceiling and wall fields")
-            return values["ceiling"], values["wall"]
-
-        return float(parts[0]), float(parts[1])
-
+    # 雷达回传的一行文字：从 D=1.314m,520# 中读出 1.314 米，遇到 E= 开头的报错就取出错误编号。
     @staticmethod
     def decode_l1_ascii(raw_line):
-        """Return distance in metres from `D=1.314m,520#`; raise on L1 errors."""
         text = raw_line.decode("ascii", errors="strict").strip()
         error_match = re.fullmatch(r"E=(\d+)", text)
         if error_match:
@@ -114,6 +79,7 @@ class LidarDistanceNode:
             raise ValueError("L1 distance is not finite")
         return distance_m
 
+    # 距离消息：把距离、时间、雷达坐标系和量程填进一条 ROS 消息。
     def _make_range(self, distance_m, frame_id, stamp):
         message = Range()
         message.header.stamp = stamp
@@ -125,19 +91,7 @@ class LidarDistanceNode:
         message.range = distance_m
         return message
 
-    def _publish_pair(self, ceiling_raw, wall_raw):
-        ceiling_m = ceiling_raw * self.input_scale_to_m
-        wall_m = wall_raw * self.input_scale_to_m
-        if not math.isfinite(ceiling_m) or not math.isfinite(wall_m):
-            raise ValueError("distance is not finite")
-        stamp = rospy.Time.now()
-        self.ceiling_publisher.publish(
-            self._make_range(ceiling_m, self.ceiling_frame_id, stamp)
-        )
-        self.wall_publisher.publish(
-            self._make_range(wall_m, self.wall_frame_id, stamp)
-        )
-
+    # 距离检查：按设置的比例换算成米，读数有效且在量程内才发送。
     def _publish_single(self, distance_m):
         distance_m *= self.input_scale_to_m
         if not math.isfinite(distance_m):
@@ -148,25 +102,22 @@ class LidarDistanceNode:
             self._make_range(distance_m, self.frame_id, rospy.Time.now())
         )
 
+    # 一行串口数据：先读出距离，再交给距离检查函数。
     def _handle_line(self, raw_line):
-        if self.input_format == "l1_ascii":
-            self._publish_single(self.decode_l1_ascii(raw_line))
-        elif self.input_format == "legacy_pair":
-            ceiling, wall = self.decode_legacy_pair(raw_line)
-            self._publish_pair(ceiling, wall)
-        else:
-            raise ValueError("unsupported input_format: {}".format(self.input_format))
+        self._publish_single(self.decode_l1_ascii(raw_line))
 
+    # 雷达状态：报告这次读取是否成功，失败时同时发送 NaN，表示这次没有可用距离。
     def _report_diagnostic(self, valid, code=0, kind="", reason="", raw_line=b""):
         self.diagnostic_publisher.publish(String(data=json.dumps({
             "stamp": rospy.Time.now().to_sec(), "valid": valid,
             "error_code": code, "error_type": kind, "error": reason,
             "raw_frame": raw_line.decode("ascii", errors="replace").strip()[:200],
         })))
-        if not valid and self.input_format == "l1_ascii":
+        if not valid:
             self.range_publisher.publish(self._make_range(
                 math.nan, self.frame_id, rospy.Time.now()))
 
+    # 串口读取循环：打开串口后逐行读数据，长时间收不到数据就报超时，串口断开后再尝试连接。
     def run(self):
         if not self.serial_port:
             self._report_diagnostic(False, -6, "configuration", "serial_port is empty")
@@ -177,7 +128,7 @@ class LidarDistanceNode:
             return
 
         try:
-            import serial  # Imported lazily so the safe placeholder can still launch.
+            import serial
         except ImportError:
             self._report_diagnostic(False, -7, "driver", "python3-serial is missing")
             rospy.logerr("pyserial is missing; install the python3-serial package")
@@ -198,7 +149,7 @@ class LidarDistanceNode:
                     timeout=self.serial_timeout_s,
                 ) as device:
                     device.reset_input_buffer()
-                    if self.input_format == "l1_ascii" and self.startup_command:
+                    if self.startup_command:
                         device.write(self.startup_command.encode("ascii"))
                         device.flush()
                         rospy.loginfo("sent L1 startup command %s", self.startup_command)
@@ -218,11 +169,9 @@ class LidarDistanceNode:
                                 self._report_diagnostic(False, getattr(exc, "code", -5),
                                     getattr(exc, "kind", "parse"),
                                     str(exc), raw_line)
-                                # A sensor error is an invalid measurement, not
-                                # a new sample of the last successful distance.
                                 rospy.logwarn_throttle(2.0, "invalid lidar frame: %s", exc)
                     finally:
-                        if self.input_format == "l1_ascii" and self.halt_on_shutdown:
+                        if self.halt_on_shutdown:
                             device.write(b"iHALT")
                             device.flush()
             except (OSError, serial.SerialException) as exc:

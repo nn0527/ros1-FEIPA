@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Manage optical-flow/range EKF parameters without blocking flight outputs."""
 import fcntl
 import hashlib
 import json
@@ -23,6 +22,7 @@ from px4_wall_ceiling_control.domain.fusion_worker import MemoryRestoreJournal, 
 
 
 class WallSensorFusionManagerNode:
+    # 融合管理器设置：确认要管理哪台飞控，接收飞行状态，让后台线程负责读写光流和测距参数。
     def __init__(self):
         self.lock = threading.RLock()
         namespace = str(rospy.get_param("~mavros_namespace", "/mavros")).rstrip("/")
@@ -34,8 +34,6 @@ class WallSensorFusionManagerNode:
                 raise ValueError("set ~vehicle_id or MAVROS target_system_id and fcu_url; vehicle identity is required")
             vehicle_id = "{}|sys={}|fcu={}".format(namespace, int(target), fcu_url)
         identity_hash = hashlib.sha256(vehicle_id.encode("utf-8")).hexdigest()[:24]
-        # Prevent concurrent managers, without durable records or disk sync.
-        # /tmp is volatile on the Pi; this lock does not store recovery state.
         self.process_lock = open("/tmp/wall_sensor_fusion_" + identity_hash + ".lock", "a")
         fcntl.flock(self.process_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         settings = {key: float(rospy.get_param("~" + key, default)) for key, default in (
@@ -75,26 +73,29 @@ class WallSensorFusionManagerNode:
         rospy.loginfo("wall EKF parameter manager enabled=%s vehicle=%s recovery=memory_only; status is not actual fusion evidence",
                       self.policy.enabled, vehicle_id)
 
+    # 三个时间：取出消息发出的时间、收到消息的时间，以及本机用来算间隔的计时值。
     @staticmethod
     def _times(message):
         return message.header.stamp.to_sec(), rospy.Time.now().to_sec(), time.monotonic()
 
+    # 飞机姿态：从里程计里读出机身朝向，让程序判断飞机倾斜了多少。
     def _on_odom(self, message):
         q = message.pose.pose.orientation
         with self.lock:
             self.policy.observe_odom((q.x, q.y, q.z, q.w), *self._times(message))
 
+    # 贴墙阶段：把状态编号换成阶段名称，遇到不认识的编号就记为 UNKNOWN。
     def _on_wall(self, message):
         with self.lock:
-            # Numeric state is authoritative; a malformed textual label must not
-            # create a false HOLD/recovery edge.
             self.policy.observe_wall(self.state_names.get(message.state, "UNKNOWN"),
                                      *self._times(message))
 
+    # 飞控状态：告诉管理器飞控是否连上、电机是否已解锁，以及这些信息是什么时候收到的。
     def _on_state(self, message):
         with self.lock:
             self.policy.observe_fcu(message.connected, message.armed, *self._times(message))
 
+    # 急停开关：读出急停是否生效，消息格式有误或标为无效时就跳过。
     def _on_kill(self, message):
         try:
             status = json.loads(message.data)
@@ -106,11 +107,13 @@ class WallSensorFusionManagerNode:
         with self.lock:
             self.policy.observe_kill(status["active"], time.monotonic())
 
+    # 参数操作检查：后台线程读写飞控参数前，再按最新状态检查这次操作能不能做。
     def _authorize(self, operation):
         with self.lock:
             return self.policy.authorize_operation(
                 operation, rospy.Time.now().to_sec(), time.monotonic())
 
+    # 定时参数检查：查看上次操作的进度和结果，需要时安排下一次读写，并发出当前状态和操作记录。
     def _on_timer(self, _event):
         now, monotonic = rospy.Time.now().to_sec(), time.monotonic()
         with self.lock:
@@ -149,6 +152,7 @@ class WallSensorFusionManagerNode:
             rospy.logwarn_throttle(2., "wall EKF parameter management: %s", data["reason"])
 
 
+# 程序入口：启动 ROS 节点和融合管理器，启动失败就记录原因。
 def main():
     rospy.init_node("wall_sensor_fusion_manager_node")
     try:
