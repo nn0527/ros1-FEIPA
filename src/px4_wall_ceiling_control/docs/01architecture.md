@@ -90,4 +90,3 @@ FSM/controller/setpoint-mux 链路已从本包移除，仅保留在 git 历史�
 
 启用实体输出前，请阅读 [人员操作手册](07operation.md)。
 
-斜面任务的启动、接触与交回见[斜面吸附全过程](04incline.md)。

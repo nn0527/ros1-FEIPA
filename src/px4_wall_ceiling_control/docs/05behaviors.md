@@ -3,8 +3,7 @@
 本文汇总两个行为在“结束阶段”的分支策略：侧吸 `DETACH_ROTATE / RECOVER / EXIT`、
 吸顶 `DETACH / RECOVERY_HOVER / NORMAL_FLIGHT`，以及脱离过程中的异常续接、
 制动、手动回正和自动降落分支。正常流程本身见 [ceiling](02ceiling.md) 与 [wall](03wall.md)。
-侧吸与吸顶的完整状态与分支流程图已合并到 [wall](03wall.md) 第 8 节和
-[ceiling](02ceiling.md) 第 8 节。
+侧吸和吸顶各阶段的调用关系见[侧吸流程](03wall.md)与[吸顶流程](02ceiling.md)的第 1 节。
 
 ## 1. 侧吸脱离的两段垂直控制
 
@@ -145,7 +144,7 @@
 ## 9. 吸顶恢复分支
 
 吸顶 `DETACH / RECOVERY_HOVER` 使用当前选定的高度反馈与 PX4 竖直速度闭环，恢复确认后锁定姿态并
-等待第三次 CH12；详见 [ceiling](02ceiling.md) 第 6 节。与侧吸的差别：
+等待第三次 CH12；详见 [吸顶流程](02ceiling.md) 第 1 节。与侧吸的差别：
 
 | 项目 | 吸顶 | 侧吸 |
 |---|---|---|

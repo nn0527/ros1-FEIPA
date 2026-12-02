@@ -143,6 +143,6 @@ ROS 机器做一次短时启停，确认生成 CSV、事件日志与 bag。
 ## 5. 光流与融合
 
 光流质量、积分时间、`OpticalFlowRad.distance` 与 EKF 参数切换用于侧吸水平环与吸顶
-顶距估算，见 [wall](03wall.md) 第 7 节和 [ceiling](02ceiling.md) 第 3 节。ROS 侧看到
+顶距估算，见 [侧吸流程](03wall.md) 第 2 节和 [吸顶流程](02ceiling.md) 第 2 节。ROS 侧看到
 原始光流有数据、质量正常或 `estimator_status` 正常，都不等于 PX4 正在融合，
 需要 ULog 核对 融合辅助源 与样本时间。
