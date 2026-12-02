@@ -335,7 +335,7 @@ def _attachment_flight_logger_cases():
 
     PACKAGE = Path(__file__).resolve().parents[1]
     spec = importlib.util.spec_from_file_location("flight_logger", str(
-        PACKAGE / "scripts/test_support/attachment_flight_logger.py"))
+        PACKAGE / "scripts/05flight_logs/attachment_flight_logger.py"))
     logger = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(logger)
 
@@ -532,7 +532,7 @@ def _attachment_flight_logger_cases():
                 self.assertEqual(original.read_text(), (root / "saved" / original.name).read_text())
                 logger.snapshot_package(PACKAGE, root)
                 hashes = json.loads((root / "source_sha256.json").read_text(encoding="utf-8"))
-                self.assertIn("scripts/decisions/wall_perch_decision_node.py", hashes)
+                self.assertIn("scripts/03decisions/wall_perch_decision_node.py", hashes)
 
         def test_auto_start_and_stop_finalize_without_flight_commands(self):
             with tempfile.TemporaryDirectory() as temporary:

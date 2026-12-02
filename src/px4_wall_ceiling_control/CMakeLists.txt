@@ -56,11 +56,11 @@ catkin_install_python(PROGRAMS
   scripts/02operator/flight_mode_manager_node.py
   scripts/02operator/wall_console_server.py
   scripts/02operator/ceiling_wall_console.py
-  scripts/outputs/attachment_output_mux_node.py
+  scripts/04outputs/attachment_output_mux_node.py
   scripts/01sensors/lidar_distance_node.py
   scripts/01sensors/sensor_range_manager_node.py
   scripts/01sensors/wall_sensor_fusion_manager_node.py
-  scripts/test_support/attachment_flight_logger.py
+  scripts/05flight_logs/attachment_flight_logger.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
 

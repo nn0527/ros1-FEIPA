@@ -2,20 +2,20 @@
 
 本文是吸顶行为的唯一说明，覆盖入口差异、状态阶段、顶距来源、门限、失效保护和
 遥控确认。参数以 `config/ceiling_attachment.yaml`、launch 覆盖和运行时配置为准，
-本文数值仅为当前默认值的快照。脱离、恢复与自动降落分支见 [behaviors](behaviors.md)；
+本文数值仅为当前默认值的快照。脱离、恢复与自动降落分支见 [behaviors](05behaviors.md)；
 两篇合并后的完整流程图见第 8 节。
 
-- 决策：`scripts/decisions/ceiling_attachment_decision_node.py`
+- 决策：`scripts/03decisions/ceiling_attachment_decision_node.py`
 - 运动反馈适配：`src/px4_wall_ceiling_control/adapters/ceiling_motion.py`
 - 运动包络：`src/px4_wall_ceiling_control/domain/ceiling_motion.py`
-- 最终输出：`scripts/outputs/attachment_output_mux_node.py`
+- 最终输出：`scripts/04outputs/attachment_output_mux_node.py`
 
 ## 1. 入口差异
 
 | 入口 | 飞行模式 | 关键覆盖 | 用途 |
 |---|---|---|---|
-| `launch/system/attachment_terminal_flight.launch` | 吸顶 `POSCTL`、侧吸 `ALTCTL` | `flight_enabled` 默认 `false` | 终端/CH12 入口，见 [terminal](terminal.md) |
-| `launch/system/wall_console_flight.launch` | 吸顶与侧吸均 `POSCTL` | `hold_timeout_s=0`、`hold_require_explicit_detach=true`、融合高度、`surface_hold_thrust=0.60`、默认下降 0.40 m | 测试台入口，见 [console](console.md) |
+| `launch/system/attachment_terminal_flight.launch` | 吸顶 `POSCTL`、侧吸 `ALTCTL` | `flight_enabled` 默认 `false` | 终端/CH12 入口，见 [人员操作手册](07operation.md) |
+| `launch/system/wall_console_flight.launch` | 吸顶与侧吸均 `POSCTL` | `hold_timeout_s=0`、`hold_require_explicit_detach=true`、融合高度、`surface_hold_thrust=0.60`、默认下降 0.40 m | 测试台入口，见 [人员操作手册](07operation.md) |
 
 两个入口共用同一套吸顶链路。`attachment_terminal_flight.launch` 之外不再有独立的
 吸顶台架入口。
@@ -108,7 +108,7 @@ PRESTREAM -> ENTERING -> OFFBOARD 实反馈
 - 实际 ENU 竖直速度小于 `-0.10 m/s` 时取消继续下降目标并增加推力制动，制动推力
   下限不被历史负积分抵消。
 - 第三次 CH12 必须在锁定后、节点仍报告恢复就绪且反馈新鲜时触发；提前拨动不排队，
-  高位不重复触发，`CH8` 只选择下一轮任务，旧确认不能跨轮复用。等待确认不按时长结束。
+  高位不重复触发，`CH9` 只选择下一轮任务，旧确认不能跨轮复用。等待确认不按时长结束。
 
 ## 7. 遥控修正
 
@@ -125,7 +125,7 @@ PRESTREAM -> ENTERING -> OFFBOARD 实反馈
 ## 8. 逻辑流程图
 
 下图把本文的入口、状态阶段、顶距来源、失效保护与 CH12 交回，与
-[behaviors](behaviors.md) 的脱离、恢复悬停、异常续接和自动降落分支合并成一条完整
+[behaviors](05behaviors.md) 的脱离、恢复悬停、异常续接和自动降落分支合并成一条完整
 链路。图中数值取自 `config/ceiling_attachment.yaml` 与两个 launch 入口的当前覆盖；
 测试台入口的差异单独标出。
 
@@ -133,10 +133,10 @@ PRESTREAM -> ENTERING -> OFFBOARD 实反馈
 
 ```mermaid
 flowchart TD
-    SEL(["CH8 选择吸顶<br/>+ 操作请求 enable_control"])
-    NF["NORMAL_FLIGHT<br/>待命，不持有 owner"]
+    SEL(["CH9 选择吸顶<br/>+ 操作请求 enable_control"])
+    NF["NORMAL_FLIGHT<br/>待命，不持有 控制权"]
     ADM{"准入<br/>已解锁、OFFBOARD 稳定飞行、急停清除、失联保护核验通过<br/>顶部测距与朝下光流有效且时间差 ≤0.20 s<br/>平衡姿态/推力已采样，融合高度可用"}
-    AR["CEILING_ARMED<br/>冻结平衡姿态与 FCU 推力 ≤2 s<br/>锁定初始顶距 d0 与离地高度 h0，零竖直速度<br/>等待 owner=1 确认"]
+    AR["CEILING_ARMED<br/>冻结平衡姿态与 FCU 推力 ≤2 s<br/>锁定初始顶距 d0 与离地高度 h0，零竖直速度<br/>等待 控制权=1 确认"]
     AP["APPROACH<br/>竖直速度 = min 0.15 m/s、0.5·顶距误差、制动界限<br/>目标加速度 0.15 m/s²，冻结航向"]
     AC["ATTACH_CONTROL<br/>不保留上升速度<br/>推力在 surface_hold_thrust–attach_max_thrust 间按 0.02 /s 调整<br/>当前两者均为 0.60"]
     SH["SURFACE_HOLD<br/>推力固定 0.60<br/>推力轴与横滚/俯仰 ≤5°，航向不锁定<br/>记录融合高度作为离顶基准"]
@@ -221,7 +221,7 @@ flowchart TD
   同样锁存降落意图。急停、确认解除武装与飞手明确改变模式优先级最高。
 - `recovery_attitude_locked` 是旧名字，实际只表示恢复确认与 CH12 时间门槛已锁存；
   姿态不冻结，XY 位置/速度闭环继续，人工修正与制动期间不接受 CH12 交回。
-- 提前拨动 CH12 在高位不重复触发，`CH8` 只选择下一轮任务，旧确认不能跨轮复用；
+- 提前拨动 CH12 在高位不重复触发，`CH9` 只选择下一轮任务，旧确认不能跨轮复用；
   等待确认不按时长结束。
 - 顶距消息字段 `ceiling_distance_raw_m` / `ceiling_distance_filtered_m` 承载的是基准
   估算的轴向顶部距离，不是雷达实测值；参数与模式确认都不能证明实体接触或吸附成功。
@@ -249,3 +249,5 @@ flowchart TD
 - 融合高度与竖直速度来自 PX4 估计；估计跳变、传感器外参和地面平整度都会影响结果。
 - 上方飞行器姿态估计是否满足 5°/10° 包络，需要在 SITL/受控台架与实飞记录中确认。
 - 误把 ROS 侧融合输出当作 PX4 实际融合了现场传感器是常见错误，需用 ULog 核实。
+
+斜面任务的启动、接触与交回见[斜面吸附全过程](04incline.md)。

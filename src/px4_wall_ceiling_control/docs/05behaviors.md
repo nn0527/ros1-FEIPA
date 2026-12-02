@@ -2,9 +2,9 @@
 
 本文汇总两个行为在“结束阶段”的分支策略：侧吸 `DETACH_ROTATE / RECOVER / EXIT`、
 吸顶 `DETACH / RECOVERY_HOVER / NORMAL_FLIGHT`，以及脱离过程中的异常续接、
-制动、手动回正和自动降落分支。正常流程本身见 [ceiling](ceiling.md) 与 [wall](wall.md)。
-侧吸与吸顶的完整状态与分支流程图已合并到 [wall](wall.md) 第 8 节和
-[ceiling](ceiling.md) 第 8 节。
+制动、手动回正和自动降落分支。正常流程本身见 [ceiling](02ceiling.md) 与 [wall](03wall.md)。
+侧吸与吸顶的完整状态与分支流程图已合并到 [wall](03wall.md) 第 8 节和
+[ceiling](02ceiling.md) 第 8 节。
 
 ## 1. 侧吸脱离的两段垂直控制
 
@@ -27,7 +27,7 @@
 姿态匹配与采样倾角门。光流质量、水平开关、融合就绪、原高度误差与离墙距离都不能
 阻挡首帧锁定。
 
-## 2. 离墙 demo v1：一条轨迹、两个推力阶段、一个完成事件
+## 2. 离墙演示版 v1：一条轨迹、两个推力阶段、一个完成事件
 
 适用于 `detach_range_height_enabled=true` 且非台架模式。
 
@@ -48,7 +48,7 @@
 `detach_range_output_sync_timeout_s`、`detach_range_handover_wait_s` 仅为配置兼容保留，
 自动流程不再用它们中断；`detach_range_control_timeout_s` 只用于显式手动改高动作。
 
-诊断：`/wall_perch/departure_trace`（String JSON，版本 `departure_demo_v1`，约 10 Hz，
+诊断：`/wall_perch/departure_trace`（JSON 字符串，版本 `departure_demo_v1`，约 10 Hz，
 阶段或控制模式改变即时记录）包含阶段 `REQUEST_WAIT → ROTATE → WAIT_LEVEL → LEVEL_STABLE`、
 推力模式 `SUPPORT / WAIT_OUTPUT / RANGE_P / RANGE_PD / RANGE_LOSS_SUPPORT`、
 采样姿态、候选与实际发送姿态/推力、测距原始值/投影值/目标、P/D 项与限幅状态。
@@ -109,7 +109,7 @@
 
 ## 6. 有符号俯仰分支
 
-轨迹结束后读取新鲜实测姿态的有符号 pitch（ROS ENU/FLU 四元数转欧拉角）：
+轨迹结束后读取新鲜实测姿态的有符号俯仰角（ROS ENU/FLU 四元数转欧拉角）：
 
 - 实测总倾角 <10° 且 pitch ≥0 → 进入 `RECOVER` 并保存完整实测姿态（无 0.3 s 入场等待）。
 - 总倾角 ≥10° → 继续等待，受 10 s 轨迹总超时约束。
@@ -145,7 +145,7 @@
 ## 9. 吸顶恢复分支
 
 吸顶 `DETACH / RECOVERY_HOVER` 使用融合高度与竖直速度闭环，恢复确认后锁定姿态并
-等待第三次 CH12；详见 [ceiling](ceiling.md) 第 6 节。与侧吸的差别：
+等待第三次 CH12；详见 [ceiling](02ceiling.md) 第 6 节。与侧吸的差别：
 
 | 项目 | 吸顶 | 侧吸 |
 |---|---|---|
@@ -162,7 +162,7 @@
 | 测距闭环参数 | `config/wall_perch.yaml`（`detach_range_*`） |
 | 吸顶脱离与恢复参数 | `config/ceiling_attachment.yaml`（`detach_*`、`recovery_*`） |
 | 运行诊断 | `/wall_perch/status`、`/wall_perch/departure_trace`、`/ceiling_attachment/status` |
-| 自动记录 | 见 [sensors](sensors.md) 的录制章节 |
+| 自动记录 | 见 [sensors](06sensors.md) 的录制章节 |
 
 ## 11. 未验证
 

@@ -2,8 +2,8 @@
 
 本文覆盖两路 L1 测距、距离校验与健康话题、失效原因，以及启动即生效的自动飞行记录。
 
-- 驱动：`scripts/sensors/lidar_distance_node.py`（两个实例）
-- 校验与管理：`scripts/sensors/sensor_range_manager_node.py`
+- 驱动：`scripts/01sensors/lidar_distance_node.py`（两个实例）
+- 校验与管理：`scripts/01sensors/sensor_range_manager_node.py`
 - 配置：`config/sensors.yaml`
 
 ## 1. 两路 L1
@@ -93,15 +93,15 @@ rostopic hz /sensor/front/range
 3. 测试后正常 `Ctrl+C` 停止原 launch，等待退出，把本次
    `~/wall_test_records/<UTC时间_编号>/` 整个目录交给分析者，并口述当时现象。
 
-每次启动自动生成独立目录，终端提示 `Automatic flight logs: ...`。记录节点
-（`scripts/test_support/attachment_flight_logger.py`）是非 required 旁路，异常不会
+每次启动自动生成独立目录，终端提示 自动飞行日志目录（日志原文为 `Automatic flight logs: ...`）。记录节点
+（`scripts/05flight_logs/attachment_flight_logger.py`）是非 required 旁路，异常不会
 连带关闭控制节点；其他节点 stdout/stderr 由 roslaunch 保存为文件以保留堆栈。
 
 ### 目录内容
 
 | 文件 | 作用 |
 |---|---|
-| `events.log` | 状态/故障原因、PX4 模式、owner、飞行阶段、ROS 警告与错误 |
+| `events.log` | 状态/故障原因、PX4 模式、控制权归属、飞行阶段、ROS 警告与错误 |
 | `signals.csv` | 约 10 Hz 快照：实测/目标姿态、角速度、位置与竖直速度、推力、测距、数据年龄、估计器状态 |
 | `flight_*.bag` | 原始话题，保留原发布频率，用于重建消息顺序与波形 |
 | `ros_logs/` | 每 2 秒复制的 roslaunch 日志，含节点 stdout/stderr 与堆栈 |
@@ -109,7 +109,7 @@ rostopic hz /sensor/front/range
 | `package_snapshot.zip`、`source_sha256.json` | 运行版本与校验值 |
 | `session.json`、`recorder.log` | 会话结果、原日志位置、录制链路诊断 |
 
-覆盖状态/候选/最终姿态推力、FCU 目标回传、odom/IMU/估计器、雷达原始与处理值、
+覆盖状态/候选/最终姿态推力、FCU 目标回传、里程计、惯性测量单元和估计器、雷达原始与处理值、
 操作与脱离指令、RC、电池、GPS/高度、ROS/PX4 状态文本。不存在的话题不会产生数据。
 
 bag 按 30 秒 ROS 记录时长分段；磁盘不足 1 GB 时停止记录并报错。强制杀进程或断电
@@ -119,10 +119,10 @@ bag 按 30 秒 ROS 记录时长分段；磁盘不足 1 GB 时停止记录并报�
 
 - CSV 是定期读取最近收到的数据，不是硬件同步采样；必须结合 UTC、ROS 时间、
   源 header 时间与接收年龄，不要忽略陈旧数据。
-- 目标与实测误差用四元数最小旋转夹角；目标超过 0.25 s、odom 超过 0.5 s 或目标掩码
+- 目标与实测误差用四元数最小旋转夹角；目标超过 0.25 s、里程计消息超过 0.5 s 或目标掩码
   忽略姿态时不输出误差，空值不代表 0。
 - 三条目标路径必须区分：决策候选、ROS 最终发送、FCU 目标回传（后者仍不等于实测姿态）。
-- CSV 竖直速度按 `odom_twist_in_child_frame` 解释；原始 odom 仍在 bag 中。
+- CSV 竖直速度按 `odom_twist_in_child_frame` 解释；原始里程计消息仍保存在 ROS 录制包中。
 - 状态机退出不等于物理脱墙成功；估计位置变化也不必然是真实运动。
 - ROS 侧 RC 输出不是实际 RPM 或电机饱和诊断；若问题发生在 PX4 内部，需补 ULog。
 
@@ -143,6 +143,6 @@ ROS 机器做一次短时启停，确认生成 CSV、事件日志与 bag。
 ## 5. 光流与融合
 
 光流质量、积分时间、`OpticalFlowRad.distance` 与 EKF 参数切换用于侧吸水平环与吸顶
-顶距估算，见 [wall](wall.md) 第 7 节和 [ceiling](ceiling.md) 第 3 节。ROS 侧看到
+顶距估算，见 [wall](03wall.md) 第 7 节和 [ceiling](02ceiling.md) 第 3 节。ROS 侧看到
 原始光流有数据、质量正常或 `estimator_status` 正常，都不等于 PX4 正在融合，
-需要 ULog 核对 aid source 与样本时间。
+需要 ULog 核对 融合辅助源 与样本时间。

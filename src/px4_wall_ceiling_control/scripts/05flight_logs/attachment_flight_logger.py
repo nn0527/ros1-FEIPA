@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Automatic passive capture. Never publishes or calls a flight-control service."""
+# 飞行日志脚本：订阅测试数据，保存原始消息、关键读数和运行日志。
 
 import hashlib
 import csv
@@ -43,18 +43,20 @@ TOPICS = [
 ]
 
 
+# 当前时间：取世界标准时间，给日志和事件标记记录时刻。
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
 
+# 保存记录：先写临时文件，再替换目标文件，避免留下只写了一半的数据。
 def save_json(path, value):
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(str(temporary), str(path))
 
 
+# 运行日志备份：复制 ROS 启动日志，有上次的复制记录时只补上新内容。
 def copy_run_logs(source, destination, state=None):
-    """Copy snapshots, never modify the roslaunch log directory."""
     errors = []
     if source is None or not source.is_dir():
         return ["roslaunch log directory not available"]
@@ -96,9 +98,9 @@ def copy_run_logs(source, destination, state=None):
     return errors
 
 
+# 程序快照：打包本次飞行使用的代码和配置，保存文件校验值供以后核对。
 def snapshot_package(package, session):
     hashes = {}
-    # Capture executable code, messages, configuration and launch files, not accumulated logs.
     with zipfile.ZipFile(str(session / "package_snapshot.zip"), "w", zipfile.ZIP_DEFLATED) as archive:
         for folder in ("scripts", "src", "config", "launch", "msg"):
             for path in sorted((package / folder).rglob("*")):
@@ -118,6 +120,7 @@ def snapshot_package(package, session):
     save_json(session / "source_sha256.json", hashes)
 
 
+# 姿态读数：检查四元数的数值和长度，把有效读数换成单位四元数。
 def valid_quaternion(q):
     values = tuple(getattr(q, key) for key in ("x", "y", "z", "w"))
     if not all(math.isfinite(v) for v in values):
@@ -126,6 +129,7 @@ def valid_quaternion(q):
     return tuple(v / norm for v in values) if norm > 1e-6 else None
 
 
+# 姿态差：算出两个朝向相差多少度，读数无效时留空。
 def attitude_error_deg(a, b):
     qa, qb = valid_quaternion(a), valid_quaternion(b)
     if qa is None or qb is None:
@@ -133,6 +137,7 @@ def attitude_error_deg(a, b):
     return math.degrees(2 * math.acos(min(1., abs(sum(x * y for x, y in zip(qa, qb))))))
 
 
+# 升降速度：根据速度所在的坐标系，取出或换算出相对地面的竖直速度。
 def world_vertical_speed(odom, child_frame):
     v = odom.twist.twist.linear
     if not child_frame:
@@ -144,8 +149,9 @@ def world_vertical_speed(odom, child_frame):
     return 2 * (x * z - w * y) * v.x + 2 * (y * z + w * x) * v.y + (1 - 2 * (x * x + y * y)) * v.z
 
 
+# 信号摘要：把原始话题里的关键读数整理成表格，并另外记录状态变化。
 class SignalSummary:
-    """Small readable summary; full-rate original signals stay in the bag."""
+    # 摘要准备：打开本轮摘要文件，准备保存每个话题的最新消息和接收次数。
     def __init__(self, session, ros, child_frame):
         self.ros, self.child_frame = ros, child_frame
         self.lock = Lock()
@@ -157,14 +163,15 @@ class SignalSummary:
         self.event_file = (session / "events.log").open("w", encoding="utf-8")
         self.writer = None
 
+    # 订阅反馈：监听记录清单里的话题，摘要只收一份 ROS 日志消息以免重复。
     def subscribe(self):
         for topic in TOPICS:
-            # rosout_agg repeats rosout. Keep both in the raw bag, summarize once.
             if topic == "/rosout_agg":
                 continue
             self.subscribers.append(self.ros.Subscriber(topic, self.ros.AnyMsg,
                 self.receive, callback_args=topic, queue_size=30))
 
+    # 接收消息：解码收到的原始数据，再交给摘要记录函数。
     def receive(self, raw, topic):
         try:
             import roslib.message
@@ -180,6 +187,7 @@ class SignalSummary:
         except Exception as exc:
             self.ros.logwarn_throttle(5, "Readable signal summary failed: %s (raw bag remains available)", exc)
 
+    # 更新记录：保存这个话题的最新读数，并记下值得单独查看的状态变化。
     def remember(self, topic, message):
         event = None
         if topic == "/wall_perch/status":
@@ -193,8 +201,6 @@ class SignalSummary:
                 event += ' target={} source={} revision={}'.format(
                     message.detach_range_target_m, message.detach_range_target_source, message.detach_range_target_revision)
         elif topic == "/wall_perch/sensor_fusion_status":
-            # Deliberately exclude tilt and publishing time: they change every
-            # loop, while the event stream records only transaction changes.
             event = ("wall sensor parameter switch phase={} episode={} original={}/{} "
                      "target={}/{} confirmed={}/{} enabled={} snapshot={} restore_required={} restored={} control_ready={} "
                      "request_s={:.6f} ack_s={:.6f} retries={} reason={}").format(
@@ -231,12 +237,14 @@ class SignalSummary:
                 self.pending.append((utc_now(), self.ros.Time.now().to_sec(), event))
                 self.event_keys[topic] = event
 
+    # 写入摘要：把当前读数写成一行表格，并写出等待保存的事件。
     def write(self):
         with self.lock:
             latest, pending = dict(self.latest), self.pending
             self.pending = []
         now = time.monotonic()
         row = {"utc": utc_now(), "ros_time_s": self.ros.Time.now().to_sec()}
+        # 取一条读数：取出指定话题的最新消息，同时记下消息时间和距接收已过的秒数。
         def sample(topic, name):
             item = latest.get(topic)
             row[name + "_age_s"] = now - item[1] if item else None
@@ -298,15 +306,12 @@ class SignalSummary:
             fresh = row[name + "_age_s"] is not None and row[name + "_age_s"] <= .25
             row[name + "_error_deg"] = attitude_error_deg(odom.pose.pose.orientation, target) if (
                 valid and target is not None and odom is not None and fresh and row["odom_age_s"] <= .5) else None
-        # Keep legacy candidate_* above bound to wall attitude candidates.
-        # Independent fields retain raw validity for BOTH candidate kinds.
         for topic, name in (("/wall_perch/control_candidate", "wall_candidate"),
                             ("/ceiling_attachment/control_candidate", "ceiling_candidate")):
             message = sample(topic, name)
             for key in ("source", "kind", "acquire_request", "keep_ownership", "reason"):
                 row[name + "_" + key] = getattr(message, key, None)
             row[name + "_thrust"] = getattr(message, "thrust_normalized", None)
-            # *_candidate_valid already belongs to the behavior status summary.
             row[name + "_raw_valid"] = getattr(message, "valid", None)
             row[name + "_velocity_z_enu_mps"] = getattr(message, "velocity_z_enu_mps", None)
             target = getattr(message, "attitude_setpoint", None)
@@ -319,7 +324,6 @@ class SignalSummary:
             row[name + "_error_deg"] = attitude_error_deg(odom.pose.pose.orientation, target) if (
                 attitude_valid and target is not None and odom is not None and fresh
                 and row["odom_age_s"] <= .5) else None
-        # Ownership is sampled independently; it does not prove a candidate was sent.
         for topic, name in (("/attachment/output_owner", "output_owner"),
                             ("/attachment/output_mode", "output_mode")):
             message = sample(topic, name)
@@ -347,6 +351,7 @@ class SignalSummary:
         self.csv_file.flush()
         self.event_file.flush()
 
+    # 关闭摘要：结束摘要记录并关闭打开的文件。
     def close(self):
         for subscriber in self.subscribers:
             subscriber.unregister()
@@ -355,7 +360,9 @@ class SignalSummary:
         self.event_file.close()
 
 
+# 飞行记录器：管理一次测试从开始录制到保存结束的全过程。
 class FlightLogger:
+    # 记录器设置：读取保存位置等参数，准备本轮录制所需的状态。
     def __init__(self, rospy):
         self.ros = rospy
         self.process = None
@@ -368,10 +375,11 @@ class FlightLogger:
         self.shutdown_requested = False
         self.log_copy_state = {}
 
+    # 停止请求：先记下停止标记，让主循环完成最后的文件写入。
     def request_stop(self):
-        # Signal callback only requests shutdown; file I/O finishes in the main loop.
         self.shutdown_requested = True
 
+    # 开始记录：创建本次测试目录，启动分段录制，并保存参数和程序快照。
     def start(self):
         root = Path(self.ros.get_param("~directory", "~/wall_test_records")).expanduser().resolve()
         run_id = self.ros.get_param("/run_id", "")
@@ -386,7 +394,6 @@ class FlightLogger:
             raise RuntimeError("less than 1 GB free; automatic capture not started")
         self.session = root / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "_" + uuid.uuid4().hex[:6])
         self.session.mkdir()
-        # One physical recording, with the existing ceiling discovery path retained.
         alias_directory = self.ros.get_param("~alias_directory", "")
         if alias_directory:
             try:
@@ -420,7 +427,6 @@ class FlightLogger:
         self.info["status"] = "recording"
         save_json(self.session / "session.json", self.info)
         self.ros.loginfo("Automatic flight logs: %s", self.session)
-        # Recorder starts first. Snapshot failures do not stop the existing control nodes.
         try:
             save_json(self.session / "ros_parameters.json", self.ros.get_param("/"))
         except Exception as exc:
@@ -434,6 +440,7 @@ class FlightLogger:
             self.info["code_snapshot_error"] = str(exc)
         save_json(self.session / "session.json", self.info)
 
+    # 持续记录：定期写入摘要、复制运行日志，并检查录制进程是否正常。
     def run(self):
         last_copy = 0.
         last_metadata = 0.
@@ -461,6 +468,7 @@ class FlightLogger:
             time.sleep(.1)
         self.stop()
 
+    # 结束记录：停止录制进程，关闭摘要文件，把最终状态写入本次测试记录。
     def stop(self):
         if self.stopped:
             return
@@ -499,6 +507,7 @@ class FlightLogger:
             save_json(self.session / "session.json", self.info)
 
 
+# 程序入口：启动日志节点并运行记录器，遇到异常时记录原因并收尾。
 def main():
     import rospy
     rospy.init_node("attachment_flight_logger")

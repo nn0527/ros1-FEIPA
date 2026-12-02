@@ -1,11 +1,11 @@
 # 侧吸行为（贴墙）
 
 本文是侧吸行为的唯一说明，覆盖前距触发、翻转门限、压墙保持、水平速度环、融合参数
-切换与脱离恢复入口。脱离后的分支策略见 [behaviors](behaviors.md)；两篇合并后的完整
+切换与脱离恢复入口。脱离后的分支策略见 [behaviors](05behaviors.md)；两篇合并后的完整
 流程图见第 8 节。
 
-- 决策：`scripts/decisions/wall_perch_decision_node.py`
-- 融合参数管理：`scripts/sensors/wall_sensor_fusion_manager_node.py`
+- 决策：`scripts/03decisions/wall_perch_decision_node.py`
+- 融合参数管理：`scripts/01sensors/wall_sensor_fusion_manager_node.py`
 - 水平速度适配：`src/px4_wall_ceiling_control/adapters/wall_horizontal_velocity.py`
 - 脱离垂直控制：`src/px4_wall_ceiling_control/adapters/wall_detach_vertical.py`
 
@@ -71,7 +71,7 @@ IDLE -> FRONT_WALL_DETECT -> SLOW_APPROACH -> FLIP_TO_WALL
 - 进入 HOLD 时记录实测姿态，并在 `hold_entry_blend_s=0.50` 内从接触阶段姿态目标平滑过渡。
 - `manual_wall_recovery_enabled=true`（测试台与 YAML 默认）：满足翻转完成与 80° 俯仰
   准入后，进入/保持 HOLD 只要求运动反馈有限，不因角速度、下降速度幅值或顶部距离
-  偏大而拒绝；飞控、里程计、急停保护仍生效。详见 [behaviors](behaviors.md) 的手动回正章节。
+  偏大而拒绝；飞控、里程计、急停保护仍生效。详见 [behaviors](05behaviors.md) 的手动回正章节。
 
 ## 5. 推力与输出上限
 
@@ -121,12 +121,12 @@ PX4 `WALL_PIN` 的裸电机旁路，即使启用也只生成受 `max_thrust` 限
   `application_settle_s=1.2` 应用缓冲，再按名读回校验才放行。
 - 超时 5 s、单次响应等待 0.60 s、重试 2 次、退避 1–8 s。部分成功、迟到响应、断连
   保留待恢复义务；原值未知时不猜测或改写参数。
-- **参数确认与应用缓冲都不能证明实际融合已经开始**，必须用 ULog 核对光流 aid source、
+- **参数确认与应用缓冲都不能证明实际融合已经开始**，必须用 ULog 核对光流 融合辅助源、
   测距高度/地形状态与样本时间。
 
 ## 8. 逻辑流程图
 
-下图把本文的接近、翻转、压墙与融合切换，与 [behaviors](behaviors.md) 的脱离、恢复、
+下图把本文的接近、翻转、压墙与融合切换，与 [behaviors](05behaviors.md) 的脱离、恢复、
 异常续接、手动回正和自动降落分支合并成一条完整链路。图中数值取自
 `config/wall_perch.yaml` 当前快照；`detach_range_height_enabled=true` 的测距离墙路径
 与终端入口的姿态支撑路径共用同一状态序列，差异只在 8.2 的竖直控制来源。
@@ -135,9 +135,9 @@ PX4 `WALL_PIN` 的裸电机旁路，即使启用也只生成受 `max_thrust` 限
 
 ```mermaid
 flowchart TD
-    REQ(["CH8 选择侧吸<br/>+ 操作请求 enable_control"])
+    REQ(["CH9 选择侧吸<br/>+ 操作请求 enable_control"])
     ADM{"进入准入<br/>高度高于 min_altitude_m<br/>飞控/里程计/急停输入新鲜<br/>融合参数就绪（仅测试台）<br/>本次 OFFBOARD 接管已确认"}
-    IDLE["IDLE 贴墙待命<br/>不持有 owner"]
+    IDLE["IDLE 贴墙待命<br/>不持有 控制权"]
     FD["FRONT_WALL_DETECT<br/>等待前距条件"]
     AP["SLOW_APPROACH<br/>悬停基准前倾 3°<br/>测试台：前向 0.05／0.10 m/s 速度环，横向 0"]
     FL["FLIP_TO_WALL<br/>2.00 s 五次曲线，推力 ≈0.66"]
@@ -236,7 +236,7 @@ flowchart TD
 - `ABORT` 只表示本条链路退回恢复路径，不代表物理脱离已完成。`abort_land_requested`
   一旦锁存就跳过正常 `ABORT → EXIT` 交回，只等实际 `AUTO.LAND` 反馈或解除武装。
 - `EXIT` 期间仍持续发布水平姿态与推力目标，直到新鲜飞控反馈确认模式已离开
-  `OFFBOARD`；owner 释放、服务返回成功、`mode_sent` 都不能代替模式反馈。
+  `OFFBOARD`，控制权 释放、服务返回成功、`mode_sent` 都不能代替模式反馈。
 - 参数切换只在本次运行内有效：关闭顺序光流 → 测距，恢复顺序测距 → 光流；恢复后需
   1.2 s 应用缓冲并按名读回校验，参数确认不等于 PX4 已开始融合。
 - 防重复翻转：一次动作结束后必须先释放请求才能重新进入 `FRONT_WALL_DETECT`；
@@ -268,3 +268,5 @@ flowchart TD
 - 没有前轮接触、制动或轮速反馈，也没有前轮相对重心与雷达的完整外参；顶部 L1 的
   距离不能单独证明前轮始终抵墙，固定高度目标只适用于前轮可沿墙滚动的假设。
 - 电机转速响应不等于侧吸姿态与推力已能安全支撑机体，侧吸必须单独逐步标定。
+
+斜面任务的启动、接触与交回见[斜面吸附全过程](04incline.md)。
