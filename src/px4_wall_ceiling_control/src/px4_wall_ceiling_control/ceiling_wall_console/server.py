@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Authenticated LAN application. Each browser owns its own bridge identity."""
+# 网页服务：处理登录、页面访问和操作请求
 import argparse
 from collections import deque
 from http.cookies import SimpleCookie, CookieError
@@ -26,6 +26,7 @@ ACTIONS = {"/api/acquire": "acquire", "/api/release": "release", "/api/start": "
 SESSION_IDLE = 180
 
 
+# 访问码读取：从指定文件取得测试台的登录访问码
 def access_code(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -39,13 +40,16 @@ def access_code(path):
     return code
 
 
+# 网页会话管理：记录登录设备、访问时效和连接
 class Sessions:
+    # 会话管理设置：准备会话表、登录计数和计时器
     def __init__(self, factory, clock=time.monotonic):
         self.factory, self.clock = factory, clock
         self.lock = threading.RLock()
         self.items = {}
         self.attempts = {}
 
+    # 登录频率检查：判断该地址还能否尝试登录
     def allowed_attempt(self, address):
         with self.lock:
             now = self.clock()
@@ -60,6 +64,7 @@ class Sessions:
             attempts.append(now)
             return True
 
+    # 会话清理：关闭过期会话的连接并移除记录
     def reap(self):
         with self.lock:
             now = self.clock()
@@ -68,6 +73,7 @@ class Sessions:
                     item["transport"].close()
                     del self.items[identifier]
 
+    # 新会话：为登录设备创建会话和控制台连接
     def create(self, label):
         with self.lock:
             self.reap()
@@ -79,6 +85,7 @@ class Sessions:
                                       "recovery_lock": threading.Lock()}
             return identifier
 
+    # 会话查询：从浏览器提交的登录凭据查找有效会话
     def get(self, cookie):
         try:
             parsed = SimpleCookie()
@@ -95,7 +102,9 @@ class Sessions:
             return item
 
 
+# 测试台应用：集中管理网页请求、配置和运行方式
 class Application:
+    # 应用设置：按启动参数选择真实或模拟后台并准备配置
     def __init__(self, args, factory=None):
         self.args = args
         self.offline = getattr(args, 'bridge', 'local') == 'mock'
@@ -118,9 +127,8 @@ class Application:
         self.host_lock = threading.Lock()
         self._refresh_local_hosts()
 
+    # 本机地址更新：重新发现可访问测试台的本机网络地址
     def _refresh_local_hosts(self):
-        # DHCP/network readiness can change after the user service starts.
-        # Keep discovered addresses separate so old interface IPs expire too.
         if self.offline:
             return
         with self.host_lock:
@@ -144,6 +152,7 @@ class Application:
             self.local_hosts = discovered
 
 
+    # 访问地址检查：核对请求的主机名和端口是否允许
     def valid_host(self, header):
         try:
             value = urlsplit("http://" + (header or ""))
@@ -159,16 +168,21 @@ class Application:
         except ValueError:
             return False
 
+    # 请求处理器工厂：创建能访问当前测试台状态的处理器
     def handler(self):
         app = self
+        # 网页请求处理器：按请求方法处理页面与接口
         class Handler(BaseHTTPRequestHandler):
+            # 连接设置：设置请求连接的等待时间
             def setup(self):
                 super().setup()
                 self.connection.settimeout(10)
 
+            # 访问日志处理：关闭默认请求日志，避免记录敏感内容
             def log_message(self, *args):
-                pass  # Never log cookies, request bodies or access codes.
+                pass
 
+            # 发送响应：返回页面或数据，并按需附带会话凭据
             def respond(self, code, body, mime="application/json; charset=utf-8", cookie=None):
                 if not isinstance(body, bytes):
                     body = json.dumps(backend.finite_json(body), ensure_ascii=False, allow_nan=False).encode()
@@ -187,9 +201,11 @@ class Application:
                 except OSError:
                     pass
 
+            # 当前会话：按浏览器凭据取得本次请求的会话
             def session(self):
                 return app.sessions.get(self.headers.get("Cookie"))
 
+            # 读取请求：提供页面、静态资源和只读状态
             def do_GET(self):
                 if not app.valid_host(self.headers.get("Host")):
                     return self.respond(403, {"error": "访问地址无效"})
@@ -226,6 +242,7 @@ class Application:
                     return self.respond(200, (ASSETS/name).read_bytes(), mime)
                 return self.respond(404, {"error": "Not found"})
 
+            # 操作请求：检查访问条件，并处理登录、配置或控制操作
             def do_POST(self):
                 host = self.headers.get("Host")
                 if not app.valid_host(host) or self.headers.get("Origin") != "http://"+host:
@@ -285,14 +302,15 @@ class Application:
         return Handler
 
 
+# 配置文件位置：优先使用当前路径，必要时兼容旧目录
 def configuration_file(name):
     current = Path.home()/'.config/ceiling_wall_console'/name
     legacy = Path.home()/'.config/ceiling-launchpad'/name
     return str(legacy if not current.exists() and legacy.exists() else current)
 
 
+# 复用离线预览：发现已有模拟测试台时直接打开其登录页
 def open_existing_preview(args):
-    """Double-clicking the offline launcher reopens its existing local preview."""
     if args.bridge != 'mock' or not args.open_browser:
         return False
     import urllib.request
@@ -311,6 +329,7 @@ def open_existing_preview(args):
     return True
 
 
+# 程序入口：读取启动参数并运行网页服务
 def main():
     parser = argparse.ArgumentParser(description="ceiling_wall_console · 顶吸与侧吸测试台")
     parser.add_argument("--bind", default=None)
@@ -338,6 +357,7 @@ def main():
     if args.bridge == "local":
         args.ssh_host = socket.gethostname()
     app = Application(args)
+    # 后台清理循环：定期移除过期会话
     def cleanup():
         while True:
             time.sleep(20)

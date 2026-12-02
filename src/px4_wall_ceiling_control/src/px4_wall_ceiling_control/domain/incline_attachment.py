@@ -1,8 +1,4 @@
-"""Incline contact/return state machine. No ROS or motor allocation here.
-
-Angles are radians internally; q rotates body FLU into world ENU. All timers
-consume wall time, while motion steps are bounded and evidence is source-timed.
-"""
+# 斜面参数：保存准入、翻转、接触与恢复设置
 from dataclasses import dataclass
 import math
 import statistics
@@ -20,10 +16,9 @@ from .simple_recovery import ENTRY_TILT_DEG, STABLE_TIME_S, attitude_within_marg
 DETACH_YAW_LIMIT_DEG = 30
 
 
+# 斜面参数：保存准入、翻转、接触与恢复设置
 @dataclass(frozen=True)
 class InclineSettings:
-    # Optional calibrated feasibility model. Zero friction disables the model;
-    # invalid/insufficient range geometry always falls back to contact search.
     friction_coefficient: float = 0.
     contact_pitch_bias_deg: float = 0.
     normal_margin_ratio: float = .05
@@ -50,15 +45,13 @@ class InclineSettings:
     flip_still_pitch_span_deg: float = 1.
     flip_still_min_pitch_error_deg: float = 8.
     flip_thrust_ramp_per_s: float = .03
-    # Independent vertical support; the slow contact-search ramp is unchanged.
     flip_support_height_kp: float = .30
     flip_support_velocity_kp: float = .30
     flip_support_correction_max: float = .08
     flip_support_slew_per_s: float = .20
-    # Collective feedforward starts only at the front-range flip transition.
     flip_entry_boost: float = .04
     flip_entry_boost_rise_s: float = .40
-    flip_thrust_max: float = 0.  # Required calibration, never inherit wall cap.
+    flip_thrust_max: float = 0.
     top_contact_hold_s: float = .20
     contact_settle_timeout_s: float = 6.
     contact_attitude_tolerance_deg: float = 10.
@@ -86,11 +79,13 @@ class InclineSettings:
     height_kp: float = .30
     velocity_kp: float = .30
 
+    # 参数读取：按配置读取独立斜面参数
     @classmethod
     def read(cls, getter):
         default = cls()
         return cls(**{key: getter(key, getattr(default, key)) for key in cls.__dataclass_fields__})
 
+    # 配置检查：说明参数组合为何无法使用
     def error(self, global_cap):
         if type(self.enabled) is not bool:
             return 'incline enabled must be boolean'
@@ -143,6 +138,7 @@ class InclineSettings:
         return ''
 
 
+# 斜面反馈：封装本轮测距、飞控姿态与输出数据
 @dataclass
 class InclineFeedback:
     now: float
@@ -167,9 +163,11 @@ class InclineFeedback:
     output_stamp: float = 0.
 
 
+# 斜面状态机：推进接近、接触、回平和交回
 class InclineAttachment:
     ACTIVE = ('APPROACH', 'SLOW_FLIP', 'CONTACT_SETTLE', 'HOLD', 'RETURN', 'RECOVER', 'EXIT')
 
+    # 任务初始化：准备斜面阶段与各类参考记录
     def __init__(self, settings, global_cap):
         self.s = settings
         self.error = settings.error(global_cap)
@@ -188,7 +186,6 @@ class InclineAttachment:
         self.base = math.nan
         self.return_started = None
         self.return_support = None
-        # Measured yaw at detach-command receipt, not the commanded attitude.
         self.detach_yaw_reference = None
         self.detach_yaw_reference_stamp = None
         self.detach_yaw_request_at = None
@@ -212,10 +209,12 @@ class InclineAttachment:
         self.flip_support_requested = self.flip_support_correction = math.nan
         self.flip_boost_elapsed = self.flip_boost_value = 0.
 
+    # 当前倾角：从四元数计算机身的总倾斜角
     @staticmethod
     def tilt(q):
         return math.acos(clamp(rotate_vector(q, (0., 0., 1.))[2], -1., 1.))
 
+    # 阶段切换：更新任务阶段、时间和原因
     def _enter(self, phase, now, reason):
         self.phase, self.entered, self.reason = phase, now, reason
         if phase == 'CONTACT_SETTLE':
@@ -223,6 +222,7 @@ class InclineAttachment:
         if phase != 'EXIT':
             self.stable_since = self.stable_stamp = None
 
+    # 持续稳定：判断指定条件是否已保持足够久
     def _stable(self, condition, stamp, now, duration, max_gap=.20):
         if not condition or stamp <= 0. or stamp > now:
             self.stable_since = self.stable_stamp = None
@@ -237,14 +237,14 @@ class InclineAttachment:
             self.stable_stamp = stamp
         return self.stable_stamp - self.stable_since >= duration - 1e-8
 
+    # 防滑推力需求：根据斜面角度和标定值估计保持所需推力
     def _required(self, angle):
-        # T/mg >= cos(alpha) + sin(alpha)/mu + normal margin.
-        # Assumes linear calibrated thrust and body axis normal to the plane.
         if self.s.friction_coefficient <= 0.:
             return None
         return self.base * (math.cos(angle) + math.sin(angle) /
             self.s.friction_coefficient + self.s.normal_margin_ratio)
 
+    # 斜面估计：用接近过程中的有效样本估计板面角度
     def _estimate(self, f):
         if not (f.top_valid and all(math.isfinite(v) for v in
                 (f.x, f.y, f.height, f.top)) and self.tilt(f.q) <= math.radians(3.)):
@@ -268,6 +268,7 @@ class InclineAttachment:
         angle = math.atan(abs(slope))
         self.estimated_angle = angle if residual <= self.s.estimate_max_residual_m and angle <= math.radians(self.s.flip_max_tilt_deg) else None
 
+    # 任务开始：记录斜面接近所需的初始条件
     def start(self, f, seed_q, seed_thrust):
         if self.error or self.phase != 'WAIT' or not (f.pose_valid and f.control_valid):
             return False
@@ -291,6 +292,7 @@ class InclineAttachment:
         self.support.begin(f.height, self.base, self.thrust, f.now)
         return True
 
+    # 任务中止：记录故障并启动对应处理
     def abort(self, f, reason):
         if self.phase in ('WAIT', 'ABORT_DONE', 'LAND'):
             return
@@ -298,12 +300,13 @@ class InclineAttachment:
             self.fault = reason
         self._land(f, self.fault)
 
+    # 故障降落：锁存降落流程和原因
     def _land(self, f, reason):
         self.fault = self.fault or reason
         self._enter('LAND', f.now, '斜墙ABORT，自动降落：' + self.fault)
 
+    # 脱离航向：固定斜面回平时使用的航向参考
     def latch_detach_yaw(self, f):
-        """Capture once at command receipt; repeated commands cannot reanchor."""
         if self.phase != 'HOLD':
             return False
         if self.detach_yaw_reference is not None:
@@ -317,12 +320,11 @@ class InclineAttachment:
         self.detach_yaw_request_at = f.now
         return True
 
+    # 回平入口：准备脱离斜面所需的姿态与轨迹状态
     def _return(self, f):
         if not (f.pose_valid and f.control_valid and f.output_valid):
             self._land(f, '回平必要反馈或控制权失效')
             return
-        # Direct domain callers deliver detach in this step. The ROS adapter
-        # has already latched the earlier callback sample and must preserve it.
         if self.detach_yaw_reference is None and not self.latch_detach_yaw(f):
             return
         self.q, self.thrust = f.applied_q, f.applied_thrust
@@ -336,7 +338,6 @@ class InclineAttachment:
         self.return_history = [(f.output_stamp, self.q)]
         self.axis = ReturnAxis(self.hover, self.q)
         self.return_seed = self.axis.angle(self.q)
-        # Two actual publication samples are required before planning velocity.
         self.planner = None
         self.reference_height = f.height
         self.support.begin(f.height, self.base, self.thrust, f.now)
@@ -345,6 +346,7 @@ class InclineAttachment:
             self.s.return_thrust_drop_slew_per_s)
         self._enter('RETURN', f.now, self.reason if self.fault else '斜墙支撑脱离回平')
 
+    # 回平推力：根据升降反馈更新支撑
     def _update_return_support(self, f):
         if self.return_support is None:
             self._land(f, '斜墙回平支撑未初始化')
@@ -353,12 +355,8 @@ class InclineAttachment:
             rotate_vector(f.q, (0., 0., 1.))[2], f.applied_thrust,
             self.s.height_kp, self.s.velocity_kp)
 
+    # 翻转运动检查：判断姿态或高度偏差是否触发故障
     def _flip_motion_fault(self, f):
-        """Immediate pitch guard; confirm roll tracking and entry-height loss.
-
-        Compare against the published attitude, and count source time so a
-        repeated feedback sample cannot confirm a persistent deviation.
-        """
         if self.flip_abort_stamp is not None:
             gap = f.pose_stamp-self.flip_abort_stamp
             if gap < 0. or gap > .20+1e-8:
@@ -385,8 +383,8 @@ class InclineAttachment:
                         (name, value, unit, limit, unit, f.pose_stamp-since))
         return ''
 
+    # 俯仰稳定检查：比较窗口内实测俯仰角的变化
     def _flip_pitch_still(self, f):
-        """Require a full, contiguous source-time window; replays add no time."""
         stamp = f.pose_stamp
         if not math.isfinite(stamp) or stamp <= 0. or stamp > f.now+1e-8:
             self.flip_pitch_history = []
@@ -404,21 +402,21 @@ class InclineAttachment:
             history.pop(0)
         if stamp-history[0][0] < self.s.flip_still_window_s-1e-8:
             return False
-        # Unwrap before comparing the full excursion, not just the endpoints.
         angles = [history[0][1]]
         for _, angle in history[1:]:
             previous = angles[-1]
             angles.append(previous+math.atan2(math.sin(angle-previous), math.cos(angle-previous)))
         return math.degrees(max(angles)-min(angles)) < self.s.flip_still_pitch_span_deg-1e-8
 
+    # 接触搜索停止：判断是否应停止继续增加翻转量
     def _flip_search_complete(self, f):
-        # Keep history continuously, but only use it after the >8deg gate.
         still = self._flip_pitch_still(f)
         measured = euler_from_quaternion(f.q)[1]
         sent = euler_from_quaternion(f.applied_q)[1]
         error = abs(math.degrees(math.atan2(math.sin(measured-sent), math.cos(measured-sent))))
         return error > self.s.flip_still_min_pitch_error_deg+1e-8 and still
 
+    # 顶距接触确认：记录当前实际姿态与已发送推力并进入保持
     def _hold_from_top(self, f):
         self.contact_seen = True
         self.contact_q, self.contact_sent = f.q, f.applied_q
@@ -428,14 +426,8 @@ class InclineAttachment:
         self.q, self.thrust = self.contact_q, f.applied_thrust
         self._enter('HOLD', f.now, f'实际俯仰0.5s内变化小于1度且顶部单帧小于{self.s.top_contact_distance_m * 100:g}cm：锁定HOLD')
 
+    # 翻转支撑推力：更新慢速翻转期间的高度支撑
     def _flip_support(self, f, dt):
-        """Entry collective boost plus takeover-height PD and tilt feedforward.
-
-        No integral and no accumulation from delayed output echoes. The final
-        publisher independently slews from its actual last publication.
-        """
-        # Integrate bounded control time: a stalled timer cannot skip the
-        # smooth entry ramp. Boost and feedback share ONE correction budget.
         self.flip_boost_elapsed = min(self.s.flip_entry_boost_rise_s,
                                       self.flip_boost_elapsed+dt)
         self.flip_boost_value = self.s.flip_entry_boost*smoothstep5(
@@ -452,6 +444,7 @@ class InclineAttachment:
         self.thrust = clamp(self.flip_support_requested,
             max(.1, self.thrust-step), min(self.cap, self.thrust+step))
 
+    # 单次控制更新：按本轮反馈推进状态机并更新控制目标
     def step(self, f, requested=True, detach=False, cancel=False):
         if self.phase not in self.ACTIVE:
             return
@@ -469,7 +462,6 @@ class InclineAttachment:
             yaw = euler_from_quaternion(f.q)[2]
             delta_yaw = yaw-self.detach_yaw_reference
             yaw_error = abs(math.atan2(math.sin(delta_yaw), math.cos(delta_yaw)))
-            # Tolerate arithmetic roundoff at equality.
             if yaw_error > math.radians(DETACH_YAW_LIMIT_DEG) + 1e-9:
                 self._land(f, '回平偏航偏离脱离指令基准超过%d度：基准%.3f度，实测%.3f度，偏差%.3f度' % (
                     DETACH_YAW_LIMIT_DEG, math.degrees(self.detach_yaw_reference),
@@ -477,8 +469,6 @@ class InclineAttachment:
                 return
         if f.output_valid and (not math.isfinite(f.applied_thrust)
                 or not .1-1e-6 <= f.applied_thrust <= self.cap+1e-6):
-            # Check every phase before seeding/updating the shared support
-            # controller. Invalid feedback must hand over, not raise in Timer.
             self._land(f, '最终推力反馈超出斜墙支撑范围')
             return
         if self.tilt(f.q) > math.radians(self.s.flip_max_tilt_deg) + 1e-6:
@@ -536,8 +526,6 @@ class InclineAttachment:
                 self.abort(f, '翻转角度/推力上限或8秒预算耗尽，尚未接触')
                 return
             if stop_search:
-                # Freeze the last published target, not a new advancing target
-                # or a jump back to measured attitude. HOLD still needs range.
                 self.contact_q = f.q
                 self.contact_sent = self.q = f.applied_q
                 self.thrust = f.applied_thrust
@@ -546,11 +534,7 @@ class InclineAttachment:
                     '俯仰偏差超过8度且0.5s内变化小于1度：冻结目标，'
                     f'等待顶部小于{self.s.top_contact_distance_m * 100:g}cm')
                 return
-            # Full-attitude tracking error does not pause SLOW_FLIP.
-            # Motion faults, contact, tilt/thrust caps and timeout still apply.
             self._flip_support(f, dt)
-            # A coarse estimate is advisory, never a contact declaration.
-            # Slow the search near it; continue searching until contact/timeout.
             search_rate = self.s.flip_pitch_rate_deg_s
             if self.estimated_angle is not None and self.tilt(self.q) >= self.estimated_angle-math.radians(3.):
                 search_rate *= .5
@@ -570,7 +554,6 @@ class InclineAttachment:
             if motion_fault:
                 self.abort(f, motion_fault)
                 return
-            # Stop advancing the target and collective while awaiting contact.
             self.q = self.contact_sent
             if f.now - self.contact_top_received_at >= self.s.contact_settle_timeout_s:
                 self.abort(f, f'斜面接触确认期间连续{self.s.contact_settle_timeout_s:g}秒未收到新的有效顶部雷达数据')
@@ -582,11 +565,6 @@ class InclineAttachment:
                 if f.top < self.s.top_contact_distance_m:
                     self._hold_from_top(f)
         elif self.phase == 'HOLD':
-            # Contact is already confirmed. Range loss, distance, body rate and
-            # optional friction estimates do not revoke HOLD. Common feedback
-            # validity, output bounds and pilot/kill guards still apply.
-            # Keep the contact-normal reference frozen, but follow measured
-            # twist about that body Z axis like ordinary wall HOLD.
             locked_z = rotate_vector(self.contact_q, (0., 0., 1.))
             measured_z = rotate_vector(f.q, (0., 0., 1.))
             axis_error = math.acos(clamp(sum(a*b for a, b in zip(locked_z, measured_z)), -1., 1.))
@@ -607,7 +585,6 @@ class InclineAttachment:
                 if stamp > previous[0] and stamp-previous[0] <= .20:
                     angle = self.axis.angle(f.applied_q)
                     rate = (angle-self.axis.angle(previous[1]))/(stamp-previous[0])
-                    # Conservative near-panel return envelope, incline only.
                     maximum = math.radians(min(self.s.detach_max_rate_deg_s, 10.)
                         if f.top_valid and f.top <= self.s.flip_trigger_distance_m
                         else self.s.detach_max_rate_deg_s)
@@ -633,8 +610,6 @@ class InclineAttachment:
                 and math.sqrt(sum(v*v for v in f.body_rate)) <= math.radians(self.s.detach_recovered_rate_deg_s) + 1e-12)
             if recovered:
                 goal = 0.
-            # Match wall return: permit error-reducing motion even when the
-            # current full-attitude error (including yaw) exceeds the limit.
             previous_state = (self.planner.angle, self.planner.rate, self.planner.accel)
             try:
                 target = self.axis.quaternion(self.planner.step(dt, goal))
@@ -662,15 +637,10 @@ class InclineAttachment:
                     self.support.reanchor(f.height)
                     self.reference_height = f.height
                     self._enter('RECOVER', f.now, '斜墙回平完成，倾角小于10度，恢复悬停')
-        # The ROS adapter uses the side-wall approach controller verbatim.
-        # This support loop owns only incline return/recovery, never approach.
         if self.phase in ('RETURN', 'RECOVER', 'EXIT'):
             self._update_return_support(f)
         if self.phase in ('RECOVER', 'EXIT'):
             self.q = self.hover
-            # Same captured-recovery contract as wall: task height and
-            # velocity convergence do not gate handover. The mode manager
-            # independently checks FCU estimator, RC, fusion and ownership.
             stable = attitude_within_margins(self.tilt(f.q),
                 math.sqrt(sum(v*v for v in f.body_rate)))
             self.recover_stable = self._stable(stable, f.pose_stamp, f.now, STABLE_TIME_S, max_gap=.50)

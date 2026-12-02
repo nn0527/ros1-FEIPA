@@ -1,7 +1,9 @@
-"""Bounded MAVROS clock mapping tolerance, with source replay/clock checks."""
+# 光流时间戳检查：识别乱序、重复和超时的光流数据
 import math
 
+# 光流时间戳检查：识别乱序、重复和超时的光流数据
 class FlowTimestampGuard:
+    # 检查设置：准备时效限制和最近一次记录
     def __init__(self, timeout=.6, future_tolerance=.1):
         if (not math.isfinite(timeout) or timeout <= 0
                 or not math.isfinite(future_tolerance) or not 0 <= future_tolerance <= .1):
@@ -10,6 +12,7 @@ class FlowTimestampGuard:
         self.last_source=self.last_source_receipt=self.last_receipt=None
         self.frame_error=''
 
+    # 观察光流：检查并记录收到的新样本
     def observe(self, source, receipt):
         previous_source,previous_receipt=self.last_source,self.last_receipt
         previous_source_receipt=self.last_source_receipt
@@ -34,6 +37,7 @@ class FlowTimestampGuard:
             self.last_source,self.last_source_receipt=source,receipt
         return self.frame_error
 
+    # 拒绝原因：说明当前光流数据为什么不能使用
     def reason(self, source, now, frame_error=None):
         error=self.frame_error if frame_error is None else frame_error
         if error:return error

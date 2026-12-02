@@ -1,8 +1,4 @@
-"""Explicit pilot takeover inside the sole setpoint publisher.
-
-The manager acknowledges ownership before the first takeover setpoint. A failed
-transition stays latched, so old attachment candidates cannot regain control.
-"""
+# 接管输出适配模块：提供本文件中的适配方法。
 import math
 import threading
 import time
@@ -19,7 +15,9 @@ from px4_wall_ceiling_control.domain.rc_takeover import RCTakeover
 from px4_wall_ceiling_control.freshness import is_fresh_receipt as is_fresh, is_fresh_source
 
 
+# 接管输出适配：受理接管并发送平滑过渡指令
 class RCTakeoverOutput:
+    # 接管输出初始化：建立服务、状态话题和过渡状态
     def _init_rc_takeover(self):
         self.rc_takeover_pending = False
         self.rc_takeover_controller = None
@@ -30,6 +28,7 @@ class RCTakeoverOutput:
         self.rc_takeover_status_pub = rospy.Publisher('/attachment/rc_takeover/status', String, queue_size=1)
         self.rc_takeover_service = rospy.Service('/attachment/rc_takeover', Trigger, self._request_rc_takeover)
 
+    # 接管输入检查：核对飞控、姿态、遥控和急停等反馈
     def _takeover_inputs_ready(self, now):
         return bool(self.output_enabled and kill_clear(self, now)
                     and self.flight_state is not None and self.flight_state.connected
@@ -40,6 +39,7 @@ class RCTakeoverOutput:
                     and is_fresh(self.rc_at, self.rc_timeout_s, now)
                     and is_fresh_source(getattr(self, 'rc_source_stamp', None), self.rc_timeout_s, now))
 
+    # 遥控四轴：读取接管计算使用的摇杆通道
     def _takeover_axes(self):
         axes = {}
         for axis, (index, low, center, high, reverse) in self.rc_takeover_calibration.items():
@@ -49,8 +49,8 @@ class RCTakeoverOutput:
             axes[axis] = -value if axis == 'yaw' else value
         return axes
 
+    # 接管请求：检查能否接管并准备过渡起点
     def _request_rc_takeover(self, _request):
-        # Parameter RPCs run in the service thread, never the output timer.
         with self.rc_takeover_lock:
             if self.rc_takeover_pending:
                 return TriggerResponse(True, '接管已锁存；查看 /attachment/rc_takeover/status')
@@ -62,6 +62,7 @@ class RCTakeoverOutput:
             try:
                 rospy.wait_for_service('/mavros/param/get', timeout=1.)
                 get = rospy.ServiceProxy('/mavros/param/get', ParamGet)
+                # 遥控参数读取：从飞控取得需要的通道和校准参数
                 def read(name, integer=False):
                     response = get(param_id=name)
                     if not response.success:
@@ -75,7 +76,7 @@ class RCTakeoverOutput:
                     low, center, high, reverse = [read('RC%d_%s' % (channel, suffix))
                                                   for suffix in ('MIN', 'TRIM', 'MAX', 'REV')]
                     if axis == 'throttle':
-                        center = (low + high) / 2.  # Throttle TRIM may equal MIN in PX4.
+                        center = (low + high) / 2.
                     if not (all(math.isfinite(v) for v in (low, center, high, reverse))
                             and low < center < high and reverse in (-1, 1)):
                         raise ValueError('无效遥控校准 ' + axis)
@@ -85,7 +86,6 @@ class RCTakeoverOutput:
                 self.rc_takeover_calibration = calibration
                 if not self._takeover_inputs_ready(rospy.Time.now()) or self._takeover_axes() is None:
                     raise ValueError('读取参数期间输入失效')
-                # Start only on the timer, after the manager's acknowledgement.
                 self.rc_takeover_controller = None
                 self.rc_takeover_failed = False
                 self.rc_takeover_stable_since = None
@@ -94,6 +94,7 @@ class RCTakeoverOutput:
             except (ValueError, rospy.ROSException, rospy.ServiceException) as error:
                 return TriggerResponse(False, str(error))
 
+    # 接管输出循环：更新过渡姿态、推力及就绪反馈
     def _tick_rc_takeover(self, now):
         if not getattr(self, 'rc_takeover_pending', False):
             return False
@@ -111,7 +112,7 @@ class RCTakeoverOutput:
         if not manager_ready and self.rc_takeover_controller is None:
             self.rc_takeover_ready_pub.publish(Bool(data=False))
             self.rc_takeover_status_pub.publish(String(data='等待模式管理器交出控制权'))
-            return False  # Existing stream continues during the handshake.
+            return False
         if not manager_ready or not self._takeover_inputs_ready(now):
             self.rc_takeover_failed = True
         axes = self._takeover_axes()
@@ -145,7 +146,6 @@ class RCTakeoverOutput:
             thrust, stamp-self.rc_takeover_last_tick)
         self.rc_takeover_last_tick = stamp
         target = self._attitude_target(now, Quaternion(*q), thrust, apply_handover=False)
-        # Preserve the measured thrust seed even if outside normal behavior bounds.
         target.thrust = thrust
         self.attitude_publisher.publish(target)
         self._remember_publication(target, 0, now)
@@ -166,7 +166,9 @@ class RCTakeoverOutput:
         return True
 
 
+# 接管模式管理：协调接管期间的飞控模式交回
 class RCTakeoverManager:
+    # 模式管理初始化：准备接管状态订阅和交回记录
     def _init_rc_takeover_manager(self):
         self.rc_takeover_requested = False
         self.rc_takeover_active_at = self.rc_takeover_ready_at = None
@@ -174,14 +176,17 @@ class RCTakeoverManager:
         rospy.Subscriber('/attachment/rc_takeover/active', Bool, self._on_rc_takeover_active, queue_size=1)
         rospy.Subscriber('/attachment/rc_takeover/ready', Bool, self._on_rc_takeover_ready, queue_size=1)
 
+    # 接管激活反馈：记录输出节点是否已进入接管
     def _on_rc_takeover_active(self, message):
         self.rc_takeover_active_at = rospy.Time.now()
         if message.data:
             self.rc_takeover_requested = True
 
+    # 接管就绪反馈：记录过渡输出是否满足交回条件
     def _on_rc_takeover_ready(self, message):
         self.rc_takeover_ready, self.rc_takeover_ready_at = message.data, rospy.Time.now()
 
+    # 模式交回检查：判断控制能否交还飞手
     def _rc_takeover_handover_ready(self, now):
         estimator = self.estimator
         return bool(self.enabled and kill_clear(self, now)
@@ -197,10 +202,10 @@ class RCTakeoverManager:
                  (estimator.velocity_horiz_status_flag and estimator.pos_horiz_rel_status_flag))
             and self._wall_fusion_handover_ready(now))
 
+    # 模式交回循环：跟踪平滑接管进度与实际飞控模式
     def _tick_rc_takeover_manager(self, now):
         if not getattr(self, 'rc_takeover_requested', False):
             return False
-        # A mode RPC already in flight must finish before acknowledging ownership.
         if self.phase != 'RC_TAKEOVER':
             if self.request_in_flight:
                 self.prestream_pub.publish(Bool(data=True))
@@ -215,7 +220,6 @@ class RCTakeoverManager:
         flight = self.flight
         if (flight is not None and is_fresh(self.flight_at, self.state_timeout_s, now)
                 and (not flight.armed or flight.mode.upper() != 'OFFBOARD')):
-            # Keep cancellation latched until the terminal intent is actually neutral.
             self.phase_reason = '已交回飞手：' + flight.mode + '；等待旧动作请求清除'
             if self._requested_mode(now) is None:
                 self.rc_takeover_requested = False

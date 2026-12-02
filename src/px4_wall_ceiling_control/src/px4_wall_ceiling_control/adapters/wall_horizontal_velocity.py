@@ -1,4 +1,4 @@
-"""Phase and sensor gates for the optional wall horizontal velocity loop."""
+# 侧吸水平适配模块：提供本文件中的适配方法。
 import math
 from contextlib import nullcontext
 
@@ -20,13 +20,14 @@ from px4_wall_ceiling_control.msg import (
 )
 
 
+# 侧吸水平适配：管理接近和退墙恢复的速度控制
 class WallHorizontalVelocityMixin:
+    # 水平控制初始化：读取参数、建立控制器和反馈订阅
     def _init_horizontal_velocity(self):
         self.wall_sensor_fusion_enabled = bool(rospy.get_param('/wall_sensor_fusion_manager_node/enabled', False))
         self.wall_fusion_status_snapshot = None
         self.wall_fusion_epoch = None
         self.wall_fusion_reason = ''
-        # This gate also protects recovery/entry with the horizontal loop disabled.
         rospy.Subscriber('/wall_perch/sensor_fusion_status', WallSensorFusionStatus,
                          self._on_wall_fusion_status, queue_size=1)
         self.horizontal_velocity_enabled = bool(rospy.get_param('~horizontal_velocity_enabled', False))
@@ -114,18 +115,19 @@ class WallHorizontalVelocityMixin:
             rospy.Subscriber('/mavros/px4flow/raw/optical_flow_rad', OpticalFlowRad, self._on_horizontal_flow, queue_size=10)
             rospy.Subscriber('/mavros/estimator_status', EstimatorStatus, self._on_horizontal_estimator, queue_size=10)
 
+    # 融合状态反馈：保存光流与测距融合的切换或恢复信息
     def _on_wall_fusion_status(self, message):
-        # Preserve the status/receipt association across callback/timer races.
         self.wall_fusion_status_snapshot = (message, rospy.Time.now())
 
+    # 融合要求：判断当前阶段是否依赖融合状态
     def _wall_fusion_required(self):
         snapshot = getattr(self, 'wall_fusion_status_snapshot', None)
         return bool(getattr(self, 'wall_sensor_fusion_enabled', False)
                     or (snapshot is not None
                         and (snapshot[0].enabled or snapshot[0].restore_required)))
 
+    # 融合就绪：检查当前融合条件是否已经满足
     def _wall_fusion_ready(self, now):
-        """Parameter restoration gate; never describes actual EKF fusion."""
         if not self._wall_fusion_required():
             return True
         snapshot = getattr(self, 'wall_fusion_status_snapshot', None)
@@ -142,6 +144,7 @@ class WallHorizontalVelocityMixin:
         self.wall_fusion_reason = '' if valid else '等待新鲜的融合参数恢复确认及应用缓冲'
         return valid
 
+    # 融合样本：检查切换后是否收到足够的有效反馈
     def _wall_fusion_samples_ready(self, now):
         if not self._wall_fusion_ready(now):
             return False
@@ -167,17 +170,19 @@ class WallHorizontalVelocityMixin:
         self.wall_fusion_reason = ''
         return True
 
+    # 输出归属反馈：记录当前是谁持有输出控制权
     def _on_horizontal_output_owner(self, message):
         received_at = rospy.Time.now()
         with getattr(self, 'feedback_lock', nullcontext()):
             self.horizontal_output_owner,self.horizontal_output_owner_at = message.data,received_at
 
+    # 实际输出反馈：保存已经发布的姿态与推力
     def _on_horizontal_output(self, message):
-        # Record arrival before waiting; contention must not renew freshness.
         received_at = rospy.Time.now()
         with getattr(self, 'feedback_lock', nullcontext()):
             self.horizontal_output,self.horizontal_output_at = message,received_at
 
+    # 水平积分清理：丢弃前一阶段积累的积分
     def _clear_horizontal_integral(self, reason):
         self.horizontal_controller.clear_integral()
         self.horizontal_integral_sample = None
@@ -185,16 +190,17 @@ class WallHorizontalVelocityMixin:
         self.horizontal_applied_axis = None
         self.horizontal_integral_reason = reason
 
+    # 恢复混合重置：清除恢复姿态修正的渐变记录
     def _reset_recovery_blend(self):
         self.recovery_blend_seed = None
         self.recovery_blend_elapsed = 0.
-        # Resets also run on partially initialized/disabled horizontal nodes.
         self.recovery_blend_duration_s = getattr(self, 'recovery_horizontal_reentry_blend_s', .30)
         self.recovery_blend_established = False
         self.recovery_soft_pause_at = None
         self.recovery_soft_reentry = False
         self.recovery_horizontal_weight = 0.
 
+    # 恢复水平状态重置：清理本轮恢复的目标与参考
     def _reset_recovery_horizontal(self, reason, clear_departure=False,
                                    preserve_attitude_confirmation=False):
         controller = getattr(self, 'recovery_horizontal_controller', None)
@@ -209,8 +215,6 @@ class WallHorizontalVelocityMixin:
         self.recovery_horizontal_rate_weight = 1.
         guard = getattr(self, 'recovery_tilt_guard', None)
         if guard is not None and not preserve_attitude_confirmation:
-            # Real feedback loss may not erase a pending level-first latch.
-            # Only a new maneuver/release explicitly clears it.
             guard.reset(preserve_pause=not clear_departure)
         self.recovery_integral_reason = reason
         if clear_departure:
@@ -224,6 +228,7 @@ class WallHorizontalVelocityMixin:
             self.departure_feedback_valid = False
             self.departure_clearance_reason = '未开始正常离墙'
 
+    # 退墙间距开始：建立本轮确认离开墙面的测量记录
     def _begin_departure_clearance(self, now):
         self._reset_recovery_horizontal('本次离墙使用独立恢复积分', clear_departure=True)
         self.departure_active = not getattr(self, 'bench_wait_for_ranges', False)
@@ -232,6 +237,7 @@ class WallHorizontalVelocityMixin:
         self.departure_yaw = yaw if yaw is not None and math.isfinite(yaw) else None
         self.departure_clearance_reason = '等待实际回平后的前向测距与光流'
 
+    # 脱离证据重置：清空上一轮的间距和反馈证据
     def _reset_departure_evidence(self, reason):
         self.departure_clear_since = self.departure_clear_last_stamp = None
         self.departure_clear_samples = 0
@@ -240,6 +246,7 @@ class WallHorizontalVelocityMixin:
         self.departure_distance = math.nan
         self.departure_clearance_reason = reason
 
+    # 退墙间距更新：根据新的数据判断是否已与墙面拉开
     def _update_departure_clearance(self, now):
         if not getattr(self, 'departure_active', False):
             return
@@ -302,12 +309,14 @@ class WallHorizontalVelocityMixin:
         self.departure_clearance_reason = ('离墙距离已确认，等待零速稳定'
             if self.departure_clear_confirmed else '安全间隙测距连续确认中')
 
+    # 退墙间距检查：判断可用证据是否已满足离墙要求
     def _departure_clearance_ready(self, now):
         if not getattr(self, 'departure_active', False):
             return bool(getattr(self, 'bench_wait_for_ranges', False))
         self._update_departure_clearance(now)
         return bool(self.departure_feedback_valid and self.departure_clear_confirmed)
 
+    # 恢复积分间隔：根据恢复反馈时间计算积分步长
     def _recovery_integral_interval(self, now):
         controller = self.recovery_horizontal_controller
         self.recovery_applied_axis = None
@@ -335,8 +344,6 @@ class WallHorizontalVelocityMixin:
                 reason = '恢复最终姿态输出无效'
         if reason:
             controller.clear_integral()
-            # Ownership/output loss is not a soft attitude pause. Never reuse
-            # its fast-reentry entitlement, even if sensor feedback survives.
             self._reset_recovery_blend()
             self.recovery_integral_sample = None
             self.recovery_integral_budget = 0.
@@ -372,6 +379,7 @@ class WallHorizontalVelocityMixin:
         self.recovery_integral_reason = '受限恢复积分生效'
         return min(.05, (stamp-previous).to_sec())
 
+    # 恢复基准：取得当前恢复使用的姿态或控制参考
     def _recovery_baseline(self, now, dt):
         desired = self.horizontal_equilibrium.axis
         previous = self.recovery_baseline_axis
@@ -379,8 +387,6 @@ class WallHorizontalVelocityMixin:
             previous = self.recovery_applied_axis
             if previous is None:
                 previous = rotate_vector(self._current_quaternion(), (0.,0.,1.))
-        # The baseline itself approaches the frozen equilibrium at 10 degrees/s;
-        # the mux independently bounds the combined final attitude and thrust.
         dot = max(-1., min(1., sum(a*b for a,b in zip(previous, desired))))
         angle = math.acos(dot)
         fraction = min(1., math.radians(10.)*dt/angle) if angle > 1.e-9 else 1.
@@ -389,9 +395,8 @@ class WallHorizontalVelocityMixin:
         self.recovery_baseline_axis = tuple(v/norm for v in mixed)
         return self.recovery_baseline_axis
 
+    # 水平积分间隔：按有效速度反馈计算本轮积分步长
     def _horizontal_integral_interval(self, now):
-        # Authority gates never use the manager's ACTIVE flag in place of an
-        # actual fresh FCU heartbeat. Invalid authority starts a fresh interval.
         self.horizontal_applied_axis = None
         flight = getattr(self,'flight_state',None)
         reason = ''
@@ -415,8 +420,6 @@ class WallHorizontalVelocityMixin:
                 or not 0 <= clock-stamp <= .3):
             self._clear_horizontal_integral('最终姿态输出无效或时间戳过期')
             return 0.
-        # Compare the last candidate to the final command actually published by
-        # the mux, including RC assistance and its cone/rate limiting.
         axis = rotate_vector(q,(0.,0.,1.))
         self.horizontal_applied_axis = axis
         candidate = self.horizontal_candidate_axis
@@ -440,20 +443,17 @@ class WallHorizontalVelocityMixin:
             return 0.
         return min(.10,stamp-previous)
 
+    # 飞控姿态目标：读取飞控回传的实际姿态与推力目标
     def _on_horizontal_fcu_target(self, message):
-        # Keep a separate echo for bounded departure reseeding. It must never
-        # be fed into the frozen POSCTL equilibrium estimator below.
         self.detach_fcu_target, self.detach_fcu_target_at = message, rospy.Time.now()
-        # OFFBOARD echoes our commands. Never learn equilibrium from that echo.
         flight=getattr(self,'flight_state',None)
         if flight is not None and flight.mode.upper()=='POSCTL':
             now = rospy.Time.now()
-            # Keep the latest thrust through ENTERING, even after the horizontal
-            # attitude baseline freezes. Capture it once on the OFFBOARD edge.
             self.approach_takeover_source = (message, now)
             if not self.horizontal_equilibrium.frozen:
                 self.horizontal_fcu_target,self.horizontal_fcu_target_at=message,now
 
+    # 平衡参考准备：收集稳定反馈并建立接管前的平衡姿态
     def _prepare_horizontal_equilibrium(self, now):
         if not getattr(self,'horizontal_velocity_enabled',False):return
         tracker=self.horizontal_equilibrium
@@ -500,24 +500,24 @@ class WallHorizontalVelocityMixin:
             else '等待POSCTL水平速度≤%.2fm/s、稳定姿态及连续%.1f秒目标样本'
                 % (self.horizontal_equilibrium_speed,self.horizontal_equilibrium_window))
 
+    # 水平基准姿态：取得水平速度控制使用的参考朝向
     def _horizontal_baseline_attitude(self, yaw):
         if not self.horizontal_equilibrium.ready:return None
         return attitude_from_axis_yaw(self.horizontal_equilibrium.axis,yaw)
 
+    # 恢复航向姿态：生成恢复阶段要跟随的参考航向
     def _recovery_heading_attitude(self, quaternion):
-        """Leveling and velocity correction share one already-frozen heading."""
         yaw = getattr(self, 'horizontal_takeover_yaw', None)
         recovery = self.state in (W.STATE_RECOVER, W.STATE_EXIT, W.STATE_ABORT)
         if quaternion is None or yaw is None or not math.isfinite(yaw) or not self.horizontal_equilibrium.frozen:
             return quaternion
         axis = rotate_vector(quaternion, (0.,0.,1.))
-        # Do not rewrite the original large-angle detach trajectory.
         if recovery or (self.state == W.STATE_DETACH_ROTATE and axis[2] >= math.cos(math.radians(5.))):
             return attitude_from_axis_yaw(axis, yaw)
         return quaternion
 
+    # 恢复修正融合：把水平修正平滑加入恢复姿态
     def _blend_recovery_correction(self, quaternion, yaw, dt, applied_axis, now):
-        """Blend only valid velocity correction; rate suspension keeps leveling."""
         correction_weight = min(self.recovery_horizontal_rate_weight, self.recovery_tilt_guard.weight)
         if correction_weight <= 0.:
             if self.recovery_blend_established and self.recovery_soft_pause_at is None:
@@ -527,8 +527,6 @@ class WallHorizontalVelocityMixin:
             self.recovery_horizontal_weight = 0.
             return attitude_from_axis_yaw((0.,0.,1.), yaw)
         if self.recovery_blend_seed is None:
-            # _recovery_integral_interval validates ownership/source/receipt
-            # before exposing applied_axis. No old command is used as feedback.
             self.recovery_blend_seed = cone_axis(applied_axis or (0.,0.,1.), math.radians(5.))
             pause = self.recovery_soft_pause_at
             self.recovery_soft_reentry = bool(self.recovery_blend_established
@@ -548,14 +546,13 @@ class WallHorizontalVelocityMixin:
             self.recovery_blend_established = True
         blend = fraction*fraction*(3.-2.*fraction)
         axis = rotate_vector(quaternion, (0.,0.,1.))
-        # Measured tilt/rate attenuate toward level, not an old velocity command.
-        # Final mux separately enforces actual publication slew.
         axis = tuple(correction_weight*v+(1.-correction_weight)*level for v,level in zip(axis,(0.,0.,1.)))
         axis = tuple(blend*v+(1.-blend)*seed for v,seed in zip(axis,self.recovery_blend_seed))
         norm = math.sqrt(sum(v*v for v in axis))
         self.recovery_horizontal_weight = correction_weight*blend
         return attitude_from_axis_yaw(cone_axis(tuple(v/norm for v in axis),math.radians(5.)), yaw)
 
+    # 水平预发送准备：准备模式切换前要连续发送的控制目标
     def _prepare_horizontal_prestream(self, now):
         self.horizontal_prestream_attitude=None
         if self.state == W.STATE_IDLE:self._clear_horizontal_integral("预发送不积分")
@@ -566,27 +563,27 @@ class WallHorizontalVelocityMixin:
         yaw=self.horizontal_takeover_yaw if self.horizontal_takeover_yaw is not None else euler_from_quaternion(q)[2]
         self.horizontal_prestream_attitude=self._horizontal_baseline_attitude(yaw)
         if self.horizontal_velocity_ready:
-            # Zero horizontal velocity through the handshake; start forward ramp
-            # only on confirmed SLOW_APPROACH. Same controller/history is retained.
             self.horizontal_prestream_attitude=self.horizontal_controller.attitude(
                 (0.,0.),self.horizontal_measured,yaw,self.control_dt,self.horizontal_equilibrium.axis)
 
+    # 光流数据：接收水平运动所需的光流消息
     def _on_horizontal_flow(self, message):
         received=rospy.Time.now()
         error=self.horizontal_flow_clock.observe(message.header.stamp.to_sec(),received.to_sec())
         self.horizontal_flow,self.horizontal_flow_at = message,received
-        # One immutable association avoids a callback changing another frame's verdict.
         self.horizontal_flow_snapshot=(message,received,error)
 
+    # 估计器数据：接收位置和速度有效性反馈
     def _on_horizontal_estimator(self, message):
         self.horizontal_estimator,self.horizontal_estimator_at = message,rospy.Time.now()
 
+    # 水平准入重置：清空水平控制的稳定性判定记录
     def _reset_horizontal_gate(self, reason):
         self.horizontal_gate_at = None
         self._reset_horizontal_feedback(reason)
 
+    # 水平反馈重置：清除过时的速度和相关反馈
     def _reset_horizontal_feedback(self, reason, preserve_attitude_confirmation=False):
-        """Clear feedback/control history without restarting a safe attitude epoch."""
         self.horizontal_measured = (math.nan,math.nan)
         self.horizontal_confirm_at = self.horizontal_last_flow_sample = None
         self.horizontal_flow_samples = 0
@@ -604,28 +601,27 @@ class WallHorizontalVelocityMixin:
             if not getattr(self, '_locked_recovery', lambda: False)():
                 self._reset_departure_evidence(reason)
 
+    # 水平阶段许可：判断当前阶段是否允许水平修正
     def _horizontal_phase_allowed(self, now):
         if self.state in (W.STATE_IDLE,W.STATE_FRONT_WALL_DETECT,W.STATE_STABILIZE_HOVER,
                           W.STATE_SLOW_APPROACH,W.STATE_RECOVER,W.STATE_EXIT,W.STATE_ABORT):
             return True
         if self.state == W.STATE_DETACH_ROTATE:
             if getattr(self, 'detach_range_enabled', False) and not getattr(self, 'bench_wait_for_ranges', False):
-                return False  # One attitude source until measured level stability.
+                return False
             if getattr(self, 'detach_brake_planner', None) is not None:
-                # A near-level fast rotation may deliberately retract its target.
-                # Horizontal correction must not replace this braking command.
                 return bool(self.detach_brake_planner.done
                     and not self.detach_brake_paused and self._detach_rotation_pose_valid())
             progress = (self._detach_progress() if hasattr(self, '_detach_progress')
                 and not getattr(self, 'bench_wait_for_ranges', False)
                 else min(1.,max(0.,self._state_age(now)/self.detach_time_s)))
             target = self._quat_slerp(self.q_detach_start,self.q_hover,self._smoothstep5(progress))
-            # Resume braking only in the final near-level part of the original rotation.
             measured = self._current_quaternion() if self._odom_fresh(now) else None
             return bool(measured is not None and rotate_vector(target,(0.,0.,1.))[2] >= math.cos(math.radians(5.))
                 and rotate_vector(measured,(0.,0.,1.))[2] >= math.cos(math.radians(5.)))
         return False
 
+    # 水平速度准备：整理本轮有效输入并更新目标与修正
     def _prepare_horizontal_velocity(self, now):
         if getattr(self, '_locked_recovery', lambda: False)():
             self._prepare_simple_recovery_velocity(now)
@@ -644,12 +640,9 @@ class WallHorizontalVelocityMixin:
         axis = rotate_vector(q,(0.,0.,1.))
         tilt = math.acos(max(-1.,min(1.,axis[2])))
         angular = self.odom.twist.twist.angular
-        # Before takeover, only pitch angular velocity qualifies entry.
         entry_pitch_only = self.state == W.STATE_IDLE
         rate = abs(angular.y) if entry_pitch_only else math.sqrt(angular.x**2+angular.y**2+angular.z**2)
         recovery = self.state in (W.STATE_DETACH_ROTATE,W.STATE_RECOVER,W.STATE_EXIT,W.STATE_ABORT)
-        # Keep a healthy established sensor epoch through rate-only suspension.
-        # Initial entry and reentry after a feedback fault still require <=45.
         rate_suspension = bool(recovery and self.horizontal_velocity_ready and self.horizontal_gate_at is not None)
         if (not math.isfinite(rate) or tilt > self.horizontal_resume_tilt
                 or (rate > math.radians(45.) and not rate_suspension)):
@@ -657,21 +650,12 @@ class WallHorizontalVelocityMixin:
                 self.recovery_tilt_guard.suspend()
             self._reset_horizontal_gate('等待机体接近水平（≤10°）且' + ('俯仰角速度' if entry_pitch_only else '角速度') + '≤45°/s');return
         if self.horizontal_gate_at is None:self.horizontal_gate_at = now
-        # Pose confirmation runs alongside sensor acquisition, not after it.
-        # Hard feedback faults below still discard this confirmation. Soft
-        # waiting never qualifies a sensor sample or changes the pose fence.
         if recovery:
             self.recovery_tilt_guard.update(now.to_sec(), self.odom.header.stamp.to_sec(), tilt, rate)
-        # Establish the attitude epoch before waiting for the post-restoration
-        # samples. Otherwise the last arriving sensor moves the attitude fence
-        # past already qualified samples and adds another estimator/flow period.
-        # Parameter/phase/pose faults above still restart the complete epoch.
         fusion_epoch = self.wall_fusion_epoch
         if not self._wall_fusion_samples_ready(now):
             self._reset_horizontal_feedback(self.wall_fusion_reason)
             return
-        # _wall_fusion_samples_ready rechecks the status snapshot. A callback may
-        # have replaced its epoch since the first check and cleared the pose gate.
         if self.wall_fusion_epoch != fusion_epoch:
             return
         velocity = linear_velocity_parent_frame(self.odom,self.odom_twist_in_child_frame)
@@ -687,8 +671,6 @@ class WallHorizontalVelocityMixin:
         elif not is_fresh_receipt(flow_at,self.horizontal_flow_timeout,now) or flow is None:reason = '光流反馈过期'
         elif flow.quality < self.horizontal_flow_quality_min or flow.integration_time_us <= 0 or not all(math.isfinite(v) for v in (flow.integrated_x,flow.integrated_y,flow.integrated_xgyro,flow.integrated_ygyro,flow.distance)) or flow.distance <= 0:reason = '光流质量、积分时间或测距无效'
         else:
-            # Source stamps are converted by MAVROS; small mapping skew is allowed.
-            # Keep independent receipt freshness, replay and source-age protection.
             clock_now=max(now.to_sec(),rospy.Time.now().to_sec())
             reason=self.horizontal_flow_clock.reason(flow.header.stamp.to_sec(),clock_now,frame_error)
         if not reason and (flow_at < self.horizontal_gate_at or self.horizontal_estimator_at < self.horizontal_gate_at):
@@ -737,6 +719,7 @@ class WallHorizontalVelocityMixin:
         self.horizontal_velocity_stable = bool(stable and self.horizontal_stable_samples >= 3
             and self.horizontal_stable_since is not None and (self.odom_received_at-self.horizontal_stable_since).to_sec() >= self.horizontal_stable_time)
 
+    # 水平恢复条件：判断水平速度和相关反馈是否已稳定
     def _horizontal_recovery_ready(self, now):
         if not self._wall_fusion_ready(now):return False
         if not getattr(self,'horizontal_velocity_enabled',False):return True
@@ -744,6 +727,7 @@ class WallHorizontalVelocityMixin:
         return bool(self.horizontal_velocity_stable and (not getattr(self, 'departure_active', False)
             or self._departure_clearance_ready(now)))
 
+    # 水平目标姿态：把速度控制修正换成机身指令
     def _horizontal_attitude(self, now, quaternion):
         if getattr(self, 'abort_land_requested', False):
             return quaternion
@@ -799,7 +783,6 @@ class WallHorizontalVelocityMixin:
             self.recovery_integral_budget = max(0., self.recovery_integral_budget-integral_dt)
             baseline = self._recovery_baseline(now, dt)
             applied = self.recovery_applied_axis
-            # Do not store time/integral to catch up after a blend or rate pause.
             if (self.recovery_horizontal_rate_weight < 1. or self.recovery_tilt_guard.weight < 1.
                     or self.recovery_blend_seed is None
                     or self.recovery_blend_elapsed < self.recovery_blend_duration_s):
@@ -841,6 +824,7 @@ class WallHorizontalVelocityMixin:
                        '，等待倾角及角速度连续回稳' if self.recovery_tilt_guard.paused else ''))
         return quaternion
 
+    # 水平状态填充：写入速度目标、反馈和限幅结果
     def _fill_horizontal_status(self, status):
         status.departure_clearance_ready = bool(getattr(self, 'departure_clear_confirmed', False)
             and getattr(self, 'departure_feedback_valid', False))

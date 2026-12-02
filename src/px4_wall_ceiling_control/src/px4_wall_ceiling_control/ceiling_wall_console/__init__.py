@@ -1,1 +1,1 @@
-"""Ceiling and wall test console; HTTP and offline preview need no ROS imports."""
+# 控制台包入口：让网页服务和离线预览模块可以通过包路径导入

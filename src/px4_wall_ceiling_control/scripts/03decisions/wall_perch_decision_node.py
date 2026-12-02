@@ -13,8 +13,7 @@ from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Range
 from std_msgs.msg import Bool, String, UInt8
 
-from px4_wall_ceiling_control.adapters.odometry import odometry_is_finite, vertical_speed_enu_mps
-from px4_wall_ceiling_control.adapters.takeoff_height import TakeoffHeightReference
+from px4_wall_ceiling_control.adapters.odometry import (TakeoffHeightReference, odometry_is_finite, vertical_speed_enu_mps)
 from px4_wall_ceiling_control.adapters.kill_switch import install_kill_guard, kill_clear
 from px4_wall_ceiling_control.domain.geometry import (
     euler_from_quaternion,

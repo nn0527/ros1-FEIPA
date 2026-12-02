@@ -1,4 +1,4 @@
-"""ROS-independent owner and handoff interlock state machine."""
+# 候选方请求：描述某个任务是否申请或继续持有控制权
 
 from dataclasses import dataclass
 
@@ -8,6 +8,7 @@ OWNER_CEILING = 1
 OWNER_WALL = 2
 
 
+# 候选方请求：描述某个任务是否申请或继续持有控制权
 @dataclass(frozen=True)
 class CandidateIntent:
     enabled: bool = False
@@ -18,6 +19,7 @@ class CandidateIntent:
     required_operator_mode: int = -1
 
 
+# 仲裁结果：保存本轮控制权与等待状态
 @dataclass(frozen=True)
 class ArbitrationEvent:
     owner: int
@@ -28,22 +30,24 @@ class ArbitrationEvent:
     reason: str = ""
 
 
+# 控制权仲裁器：分配唯一控制方并管理任务交接
 class OwnerArbiter:
-    """Own exactly one flight-output producer with neutral handoff dwell."""
 
+    # 仲裁设置：保存中立等待时间和初始控制权
     def __init__(self, handoff_dwell_s, owner=OWNER_NONE):
         self.handoff_dwell_s = max(0.0, float(handoff_dwell_s))
         self.owner = owner
         self.interlock_active = False
         self.interlock_clear_since_s = None
 
+    # 仲裁状态恢复：恢复控制方与交接等待记录
     def restore(self, owner, interlock_active, interlock_clear_since_s):
-        """Restore state owned by an older ROS wrapper during migration/tests."""
 
         self.owner = owner
         self.interlock_active = bool(interlock_active)
         self.interlock_clear_since_s = interlock_clear_since_s
 
+    # 结果生成：整理当前仲裁事件
     def _event(self, **changes):
         values = {
             "owner": self.owner,
@@ -52,6 +56,7 @@ class OwnerArbiter:
         values.update(changes)
         return ArbitrationEvent(**values)
 
+    # 开始交接等待：清空控制权并等操作回到中立
     def _start_interlock(self, reason, conflict=False):
         already_active = self.interlock_active
         self.owner = OWNER_NONE
@@ -63,6 +68,7 @@ class OwnerArbiter:
             reason=reason,
         )
 
+    # 仲裁更新：结合操作模式和候选反馈决定输出归属
     def update(self, now_s, operator_mode, operator_neutral, ceiling, wall):
         if self.interlock_active:
             self.owner = OWNER_NONE

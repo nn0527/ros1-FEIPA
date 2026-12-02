@@ -1,4 +1,4 @@
-"""Measured-rate governor for the final part of normal wall detachment."""
+# 离墙制动适配模块：提供本文件中的适配方法。
 import math
 
 from px4_wall_ceiling_control.domain.detach_braking import (
@@ -7,7 +7,9 @@ from px4_wall_ceiling_control.domain.geometry import (
     clamp, quaternion_angle, quaternion_conjugate, rotate_vector)
 
 
+# 离墙制动适配：把回平轨迹接到贴墙决策节点
 class WallDetachBrakingMixin:
+    # 制动初始化：读取回平制动参数并建立记录
     def _init_detach_braking(self, get_param):
         self.detach_brake_enabled = bool(get_param('~detach_brake_enabled', False))
         self.detach_brake_trigger = math.radians(float(get_param('~detach_brake_target_deg', 30.)))
@@ -15,8 +17,6 @@ class WallDetachBrakingMixin:
         self.detach_brake_delay = float(get_param('~detach_brake_delay_s', .15))
         self.detach_brake_margin = math.radians(float(get_param('~detach_brake_margin_deg', 5.)))
         self.detach_brake_max_rate = math.radians(float(get_param('~detach_brake_target_rate_deg_s', 56.25)))
-        # Share the existing mux's limit; a slower configured return must not
-        # make the internal reference run ahead of what can be published.
         mux_rate = math.radians(1.875*abs(float(get_param('~wall_angle_deg', 90.)))/self.detach_time_s)
         self.detach_brake_max_rate = min(self.detach_brake_max_rate, mux_rate)
         self.detach_brake_max_accel = math.radians(float(get_param('~detach_brake_target_accel_deg_s2', 180.)))
@@ -33,6 +33,7 @@ class WallDetachBrakingMixin:
             raise ValueError('invalid detach braking limits')
         self._reset_detach_braking()
 
+    # 制动重置：清除旧轨迹和阶段状态
     def _reset_detach_braking(self):
         self.detach_brake_planner = self.detach_brake_axis = None
         self.detach_brake_target = None
@@ -42,15 +43,18 @@ class WallDetachBrakingMixin:
         self.detach_brake_start_progress = 0.
         self.detach_brake_triggered = False
 
+    # 制动姿态：把轨迹角度换算成机身朝向
     @staticmethod
     def _brake_q(output):
         return tuple(getattr(output.orientation, k) for k in 'xyzw')
 
+    # 离墙目标姿态：取得离墙步骤要发送的朝向
     def _detach_target_quaternion(self):
         if getattr(self, 'detach_brake_target', None) is not None:
             return self.detach_brake_target
         return self._quat_slerp(self.q_detach_start, self.q_hover, self._smoothstep5(self._detach_progress()))
 
+    # 制动进度：取得回平轨迹当前完成比例
     def _brake_progress(self):
         p = self.detach_brake_planner
         if p is None:
@@ -60,6 +64,7 @@ class WallDetachBrakingMixin:
         fraction = clamp(1.-p.angle/max(self.detach_brake_seed_angle, 1.e-6), 0., .999)
         return min(.999, self.detach_brake_start_progress+(1.-self.detach_brake_start_progress)*fraction)
 
+    # 制动推进：根据实测姿态和角速度更新轨迹
     def _advance_detach_braking(self, now, dt):
         if not getattr(self, 'detach_brake_enabled', False):
             return False
@@ -68,8 +73,6 @@ class WallDetachBrakingMixin:
         measured = self._current_quaternion() if self._odom_fresh(now) else None
         if planner is None and measured is not None:
             measured_tilt = math.acos(clamp(rotate_vector(measured, (0., 0., 1.))[2], -1., 1.))
-            # Crossing is measured, inclusive, and latched for this departure.
-            # Publication history seeds continuity; it never triggers braking.
             if measured_tilt <= self.detach_brake_trigger + 1.e-12:
                 self.detach_brake_triggered = True
         if output is None or measured is None:
@@ -92,8 +95,6 @@ class WallDetachBrakingMixin:
                 self.detach_brake_reason = ''
                 self.detach_brake_target = None
                 return False
-            # Do not invent a zero starting velocity when publication history
-            # is missing. Keep the actual target until a derivative is observed.
             if len(history) < 2 or not 1.e-4 <= history[-1][0]-history[-2][0] <= .20:
                 self.detach_brake_target = sent
                 self.detach_brake_reason = '回平减速等待目标速度历史'
@@ -108,8 +109,6 @@ class WallDetachBrakingMixin:
             acceleration = (2.*(rates[-1]-rates[-2])/(history[-1][0]-history[-3][0])
                             if len(rates) == 2 else 0.)
             acceleration = clamp(acceleration, -self.detach_brake_max_accel, self.detach_brake_max_accel)
-            # At the hard publication rate cap the outgoing derivative is zero,
-            # even if a backward difference still sees the approach to the cap.
             if abs(velocity) >= self.detach_brake_max_rate-1.e-6 and velocity*acceleration > 0.:
                 acceleration = 0.
             self.detach_brake_start_progress = self._detach_progress()
@@ -126,7 +125,7 @@ class WallDetachBrakingMixin:
             self.detach_brake_target = sent
             self.detach_brake_paused = False
             self.detach_brake_reason = '回平减速插值接入：继承已发布目标及导数'
-            return True  # Exact published target on the engagement tick.
+            return True
         self.detach_brake_paused = False
         axis = self.detach_brake_axis
         omega = self.odom.twist.twist.angular
@@ -136,8 +135,6 @@ class WallDetachBrakingMixin:
         try:
             remaining = axis.angle(measured)
             closing = axis.closing_rate(measured, body_rate)
-            # Account for the active interpolation horizon and time required
-            # to reverse the currently moving reference, as well as base delay.
             delay = (self.detach_brake_delay + planner.replan_interval
                      + max(0., planner.duration-planner.elapsed)
                      + abs(planner.rate)/planner.max_accel)
@@ -145,8 +142,6 @@ class WallDetachBrakingMixin:
                                    self.detach_brake_margin, self.detach_brake_max_rate)
             goal = braking_goal(remaining, closing, allowed, self.detach_brake_attitude_gain,
                                 self.detach_brake_rate_damping, self.detach_brake_max_lead, planner.max_angle)
-            # Once measured motion has settled inside the original cone, finish
-            # to exactly hover; completion does not depend on horizontal/height gates.
             if self._detach_rotation_pose_valid():
                 goal = 0.
             previous_state = (planner.angle, planner.rate, planner.accel)
@@ -155,9 +150,6 @@ class WallDetachBrakingMixin:
             old_error = quaternion_angle(self.detach_brake_target, measured)
             new_error = quaternion_angle(target, measured)
             if new_error > self.detach_max_tracking_error_rad+1.e-6 and new_error > old_error+1.e-8:
-                # Tracking safety takes priority over a smooth nominal splice.
-                # Restore kinematics and discard the frozen segment time so a
-                # later valid sample cannot cause a catch-up jump.
                 planner.angle, planner.rate, planner.accel = previous_state
                 planner.segment = None
                 planner.done = False

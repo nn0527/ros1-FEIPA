@@ -1,17 +1,13 @@
-"""Keep ROS logging handlers and their I/O off control callback threads.
-
-Install after rospy.init_node(), before constructing subscribers or timers.
-Records retain their original creation time and caller information. Formatting,
-ROS publication, parameter access and disk writes happen only in the worker.
-The bounded queue drops new records under overload instead of waiting.
-"""
+# 异步日志队列模块：提供本文件中的适配方法。
 import logging
 import queue
 import threading
 import time
 
 
+# 异步日志队列：把慢速写日志移到后台
 class AsyncLogDispatcher:
+    # 队列设置：准备容量、计数和工作线程
     def __init__(self, capacity=256):
         if not isinstance(capacity, int) or capacity < 1:
             raise ValueError("async log capacity must be a positive integer")
@@ -24,6 +20,7 @@ class AsyncLogDispatcher:
         self.worker = threading.Thread(target=self._run, name="ros-log-writer", daemon=True)
         self.worker.start()
 
+    # 提交日志：把新记录放入队列
     def submit(self, record, sinks):
         if self.closed.is_set():
             return
@@ -36,6 +33,7 @@ class AsyncLogDispatcher:
             with self.stats_lock:
                 self.enqueued += 1
 
+    # 队列状态：读取待写和丢弃等计数
     def snapshot(self):
         with self.stats_lock:
             return dict(enqueued=self.enqueued, dropped=self.dropped,
@@ -43,10 +41,11 @@ class AsyncLogDispatcher:
                         max_handler_s=self.max_handler_s, queued=self.queue.qsize(),
                         capacity=self.queue.maxsize)
 
+    # 关闭队列：通知后台结束并等待收尾
     def close(self):
-        # Never join the writer from a ROS callback or shutdown hook.
         self.closed.set()
 
+    # 写入日志：将一条记录交给日志处理器
     def _deliver(self, record, sinks):
         started = time.monotonic()
         for sink in sinks:
@@ -55,12 +54,12 @@ class AsyncLogDispatcher:
             try:
                 sink.handle(record)
             except Exception:
-                # A broken logger cannot kill the writer or invoke more logging.
                 with self.stats_lock:
                     self.handler_errors += 1
         with self.stats_lock:
             self.max_handler_s = max(self.max_handler_s, time.monotonic() - started)
 
+    # 后台循环：逐条处理等待写入的记录
     def _run(self):
         while not self.closed.is_set() or not self.queue.empty():
             try:
@@ -83,21 +82,23 @@ class AsyncLogDispatcher:
                 self.queue.task_done()
 
 
+# 日志处理器：把标准日志接入后台队列
 class NonBlockingLogHandler(logging.Handler):
+    # 处理器设置：保存分发器和实际输出处理器
     def __init__(self, dispatcher, sinks):
         super().__init__(level=logging.NOTSET)
         self.dispatcher, self.sinks = dispatcher, tuple(sinks)
 
+    # 收到日志：把记录交给后台分发
     def emit(self, record):
-        # Unlike QueueHandler.prepare(), do not format on the producer thread.
         self.dispatcher.submit(record, self.sinks)
 
 
 _installed = None
 
 
+# 异步日志安装：替换当前日志的同步写入方式
 def install_async_logging(capacity=256):
-    """Route both rospy logs and library/root logs through one bounded worker."""
     global _installed
     if _installed is not None:
         return _installed
@@ -114,14 +115,14 @@ def install_async_logging(capacity=256):
     dispatcher = AsyncLogDispatcher(capacity)
     root.handlers = [NonBlockingLogHandler(dispatcher, root_sinks)]
     rosout.handlers = [NonBlockingLogHandler(dispatcher, rosout_sinks)]
-    rosout.propagate = False  # Original parent sinks are already in this route.
+    rosout.propagate = False
     _installed = dispatcher
     return dispatcher
 
 
+# ROS 日志安装：为 ROS 日志启用后台写入
 def install_ros_async_logging(rospy):
     dispatcher = install_async_logging(int(rospy.get_param("~async_log_capacity", 256)))
     rospy.on_shutdown(dispatcher.close)
-    # Startup-only parameter write; never perform this in the control timer.
     rospy.set_param("~async_logging_enabled", True)
     return dispatcher

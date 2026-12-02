@@ -1,4 +1,4 @@
-"""Ceiling motion feedback, frozen POSCTL entry and sample-based recovery."""
+# 吸顶回调锁模块：提供本文件中的适配方法。
 import math
 import struct
 from contextlib import nullcontext
@@ -20,7 +20,9 @@ from px4_wall_ceiling_control.freshness import is_fresh_receipt, is_fresh_source
 from px4_wall_ceiling_control.msg import CeilingAttachmentStatus as S, CeilingRcAssist
 
 
+# 吸顶回调锁：为回调统一加锁
 def locked_ceiling_callback(callback):
+    # 加锁回调：持锁执行原回调
     @wraps(callback)
     def locked(self, *args, **kwargs):
         with getattr(self, 'motion_lock', nullcontext()):
@@ -28,7 +30,9 @@ def locked_ceiling_callback(callback):
     return locked
 
 
+# 吸顶运动适配：衔接 ROS 反馈、控制计算与任务状态
 class CeilingMotionMixin:
+    # 运动初始化：读取参数并连接吸顶运动所需的话题
     def _init_ceiling_motion(self):
         self.motion_lock = threading.RLock()
         self.ceiling_ekf_guard_enabled = bool(rospy.get_param('~ekf_abort_guard_enabled', False))
@@ -105,6 +109,7 @@ class CeilingMotionMixin:
             rospy.Subscriber('/mavros/setpoint_raw/target_attitude', AttitudeTarget,
                              self._on_ceiling_fcu_target, queue_size=10)
 
+    # 估计器安全反馈：记录飞控估计器的安全状态
     @locked_ceiling_callback
     def _on_ceiling_ekf_safety(self, message):
         now = rospy.Time.now()
@@ -118,7 +123,7 @@ class CeilingMotionMixin:
         values = struct.unpack('<QffffffffH', raw.ljust(42, b'\0'))
         stamp, mag, flags = values[0], values[4], values[-1]
         if stamp <= 0 or (self.ceiling_ekf_stamp is not None and stamp <= self.ceiling_ekf_stamp):
-            return  # A replay cannot refresh the safety heartbeat.
+            return
         self.ceiling_ekf_stamp, self.ceiling_ekf_at = stamp, now
         self.ceiling_mag_ratio = mag
         mag_bad = not math.isfinite(mag) or mag < 0. or mag > 1.
@@ -128,8 +133,9 @@ class CeilingMotionMixin:
             if mag_bad and self.ceiling_mag_ratio_abort_enabled else
             'EKF姿态无效或加速度异常：ABORT自动降落' if not flags & 1 or flags & 2048 else '')
         if self.ceiling_ekf_fault and self._mode_requested(now):
-            self.motion_fatal = self.ceiling_ekf_fault  # Latch even if the next packet recovers.
+            self.motion_fatal = self.ceiling_ekf_fault
 
+    # 安全故障：检查估计器及相关反馈是否触发保护
     def _ceiling_safety_fault(self, now):
         flight = self.flight_state
         if (flight is None or not flight.connected
@@ -147,6 +153,7 @@ class CeilingMotionMixin:
                 return 'EKF姿态无效或加速度异常：ABORT自动降落'
         return ''
 
+    # 遥控修正反馈：保存输出节点返回的实际修正
     @locked_ceiling_callback
     def _on_ceiling_rc_assist(self, message):
         now = rospy.Time.now()
@@ -159,6 +166,7 @@ class CeilingMotionMixin:
             return
         self.motion_rc_feedback, self.motion_rc_feedback_at = message, now
 
+    # 修正反馈检查：确认遥控修正数据可用
     def _ceiling_rc_feedback_valid(self, message, now):
         timeout = self.motion_settings.rc_manual_feedback_timeout_s
         return bool(message is not None and message.maneuver_id
@@ -169,6 +177,7 @@ class CeilingMotionMixin:
             and message.candidate_stamp <= message.header.stamp
             and all(math.isfinite(v) for v in (message.roll_trim_rad, message.pitch_trim_rad)))
 
+    # 人工修正更新：根据反馈更新人工输入状态
     def _update_ceiling_manual(self, now):
         previous = self.motion_rc_tick
         self.motion_rc_tick = now
@@ -183,8 +192,6 @@ class CeilingMotionMixin:
         self.motion_rc_active = bool(self.motion_rc_ready and (message.stick_active
             or max(abs(message.roll_trim_rad), abs(message.pitch_trim_rad))
                > math.radians(self.motion_settings.rc_manual_zero_deg)))
-        # Approach keeps its original reference. Once recovery has qualified,
-        # manual correction may move the XY reference without moving height.
         allowed = self.state in (S.STATE_APPROACH, S.STATE_DETACH, S.STATE_RECOVERY_HOVER)
         target = (self.motion_settings.rc_manual_position_weight
                   if allowed and self.motion_rc_active and not self.motion_paused
@@ -195,6 +202,7 @@ class CeilingMotionMixin:
             self.motion_controller.horizontal.clear_integral()
         self._update_recovery_manual_position(now)
 
+    # 恢复位置更新：结合人工移动修正恢复时用的位置参考
     def _update_recovery_manual_position(self, now):
         recovering = (self.state == S.STATE_RECOVERY_HOVER
                       and self.motion_recovery_attitude is not None)
@@ -203,7 +211,6 @@ class CeilingMotionMixin:
             return
         if not (self.motion_rc_active or self.motion_recovery_xy_adjusting):
             return
-        # Never treat stale/unsafe feedback as an intentional position change.
         if (not self.motion_ready or self.motion_paused or self.motion_fatal
                 or not self._odom_fresh(now) or not self._flight_ready(now)):
             self.motion_recovery_xy_adjusting = False
@@ -213,18 +220,18 @@ class CeilingMotionMixin:
         self.motion_drift = 0.
         self.motion_controller.horizontal.clear_integral()
         s = self.motion_settings
-        # With zero position error the velocity loop still brakes motion. Follow
-        # the braking endpoint, then retain that new XY reference after release.
         self.motion_recovery_xy_adjusting = bool(self.motion_rc_active
             or self.motion_speed > s.recovery_horizontal_speed_mps
             or self.motion_tilt > s.recovery_max_tilt_deg
             or self.motion_rate > s.recovery_max_rate_deg_s)
 
+    # 人工修正稳定：判断摇杆回中后的反馈是否已稳定
     def _ceiling_manual_settled(self):
         return (not getattr(self, 'motion_recovery_xy_adjusting', False)
             and (not self.rc_manual_coordination_enabled or (
             self.motion_rc_ready and not self.motion_rc_active and self.motion_rc_weight >= 1.-1e-9)))
 
+    # 模式阶段反馈：保存模式管理器当前阶段
     @locked_ceiling_callback
     def _on_ceiling_manager_phase(self, message):
         previous = self.motion_manager_phase
@@ -238,20 +245,24 @@ class CeilingMotionMixin:
             else:
                 self.motion_fatal = 'OFFBOARD请求前平衡基准失效'
 
+    # 控制权反馈：记录输出当前属于哪个任务
     @locked_ceiling_callback
     def _on_ceiling_owner(self, message):
         self.motion_owner, self.motion_owner_at = message.data, rospy.Time.now()
 
+    # 输出反馈：记录实际输出状态和时间
     @locked_ceiling_callback
     def _on_ceiling_output(self, message):
         self.motion_output, self.motion_output_at = message, rospy.Time.now()
 
+    # 光流反馈：接收吸顶控制使用的光流数据
     @locked_ceiling_callback
     def _on_ceiling_flow(self, message):
         now = rospy.Time.now()
         self.motion_flow_error = self.motion_flow_clock.observe(message.header.stamp.to_sec(), now.to_sec())
         self.motion_flow, self.motion_flow_at = message, now
 
+    # 估计器反馈：保存飞控的位置和速度估计状态
     @locked_ceiling_callback
     def _on_ceiling_estimator(self, message):
         stamp = message.header.stamp
@@ -260,9 +271,9 @@ class CeilingMotionMixin:
         self.motion_last_estimator = stamp
         self.motion_estimator, self.motion_estimator_at = message, rospy.Time.now()
 
+    # 飞控目标反馈：记录飞控实际报告的控制目标
     @locked_ceiling_callback
     def _on_ceiling_fcu_target(self, message):
-        # OFFBOARD target_attitude echoes our command; never learn it as equilibrium.
         if (self.flight_state is not None and self.flight_state.mode.upper() == 'POSCTL'
                 and not self.motion_equilibrium.frozen and self.motion_manager_phase not in ('ENTERING', 'ACTIVE', 'RETURNING', 'CANCELING_ENTRY')):
             if self.motion_fcu is not None and message.header.stamp <= self.motion_fcu.header.stamp:
@@ -271,6 +282,7 @@ class CeilingMotionMixin:
                 return
             self.motion_fcu, self.motion_fcu_at = message, rospy.Time.now()
 
+    # 里程计观察：把姿态、位置和速度送入运动跟踪
     def _motion_observe_odom(self, message):
         if not getattr(self, 'motion_enabled', False):
             return
@@ -295,6 +307,7 @@ class CeilingMotionMixin:
                 self.motion_fatal = '位置或航向估计跳变：本轮锁存故障，禁止追赶旧参考点'
         self.motion_last_odom = message
 
+    # 飞控状态观察：更新连接、模式和解锁条件
     def _motion_observe_state(self, message):
         if not getattr(self, 'motion_enabled', False):
             return
@@ -316,12 +329,12 @@ class CeilingMotionMixin:
             else:
                 self.motion_fatal = 'POSCTL接管基准失效，禁止归零姿态接管'
         elif not message.armed or (message.mode.upper() == 'POSCTL' and previous == 'OFFBOARD'):
-            # Clear only on the confirmed return, never because a timer recovered.
             self.motion_equilibrium.clear()
             self.motion_capture_at = None
             self.motion_controller.reset()
             self.motion_fatal = ''
 
+    # 目标时效：检查飞控目标是否还能作为参考
     def _motion_target_fresh(self, now):
         t = self.motion_fcu
         if t is None:
@@ -335,6 +348,7 @@ class CeilingMotionMixin:
             and all(math.isfinite(v) for v in q) and .5 < sum(v*v for v in q) < 1.5
             and math.isfinite(t.thrust) and .10 <= t.thrust <= self.max_thrust)
 
+    # 反馈问题：找出吸顶运动所需数据中的异常
     def _ceiling_feedback_error(self, now):
         s = self.motion_settings
         if not self._odom_fresh(now) or self.odom is None or not odometry_is_finite(self.odom):
@@ -365,6 +379,7 @@ class CeilingMotionMixin:
             return '光流质量、积分或测距无效'
         return self.motion_flow_clock.reason(f.header.stamp.to_sec(), now.to_sec(), self.motion_flow_error)
 
+    # 运动控制准备：更新反馈和参考，再计算本轮运动目标
     def _prepare_ceiling_motion(self, now):
         if not getattr(self, 'motion_enabled', False):
             return
@@ -377,7 +392,6 @@ class CeilingMotionMixin:
             self.motion_controller.horizontal.clear_integral()
             self.motion_reason = reason
         else:
-            # Both sample streams must span the reacquisition interval; timers cannot qualify one frame.
             sample = min(self.odom.header.stamp, self.motion_flow.header.stamp)
             if self.motion_epoch is None:
                 self.motion_epoch = sample
@@ -406,7 +420,6 @@ class CeilingMotionMixin:
         if (self.state == S.STATE_SURFACE_HOLD and not self.motion_fatal
                 and self._odom_fresh(now) and self._flight_ready(now)
                 and self.odom is not None and odometry_is_finite(self.odom)):
-            # Like wall HOLD, follow wheel-driven twist while keeping body-fixed equilibrium trim.
             followed = follow_rotation_about_body_z(
                 tuple(getattr(self.q_hover, k) for k in 'xyzw'),
                 tuple(getattr(self.odom.pose.pose.orientation, k) for k in 'xyzw'))
@@ -423,6 +436,7 @@ class CeilingMotionMixin:
         if self.state == S.STATE_SURFACE_HOLD:
             self._capture_fused_height_reference(now)
 
+    # 暂停更新：按反馈是否可用调整吸顶暂停状态
     def _update_ceiling_pause(self, now):
         s = self.motion_settings
         free = self.state in (S.STATE_CEILING_ARMED, S.STATE_APPROACH, S.STATE_DETACH, S.STATE_RECOVERY_HOVER, S.STATE_ABORT) and not (self.state == S.STATE_ABORT and self._landing_abort())
@@ -434,7 +448,6 @@ class CeilingMotionMixin:
                 self.motion_processed_pause = self.odom.header.stamp
                 contact_rate = self.motion_rate
                 if self.state == S.STATE_SURFACE_HOLD:
-                    # Only rotation about the contact normal is permitted.
                     a = self.odom.twist.twist.angular
                     if self.odom_twist_in_child_frame:
                         contact_rate = math.degrees(math.hypot(a.x, a.y))
@@ -454,7 +467,6 @@ class CeilingMotionMixin:
             self.motion_resume_since = self.motion_resume_last = None
         else:
             self.motion_loss_at = None
-        # Confirm measured limits only with distinct odometry samples.
         stamp = self.odom.header.stamp if self.odom is not None else None
         if self.motion_ready and stamp != self.motion_processed_pause:
             self.motion_processed_pause = stamp
@@ -477,11 +489,11 @@ class CeilingMotionMixin:
         if self.motion_pause_at is not None and (now-self.motion_pause_at).to_sec() >= s.motion_pause_timeout_s:
             self.motion_fatal = '运动限制持续超限：停止动作并锁存ABORT'
 
+    # 进入任务阶段：为新阶段准备运动参考并处理状态切换
     def _motion_enter_state(self, new_state, now):
         if not getattr(self, 'motion_enabled', False):
             return
         self.motion_controller.horizontal.clear_integral()
-        # Carry the bounded correction into recovery for a continuous thrust target.
         if new_state != S.STATE_RECOVERY_HOVER:
             self.motion_controller.vertical_integral = 0.
         if new_state not in (S.STATE_DETACH, S.STATE_RECOVERY_HOVER):
@@ -500,9 +512,6 @@ class CeilingMotionMixin:
         self.motion_recovery_lock_time = rospy.Time(0)
         self.motion_recovery_since = self.motion_recovery_last = None
         if new_state == S.STATE_DETACH:
-            # Wheel motion during HOLD must not pull us back to the takeover XY.
-            # Capture once at the detach request; retain velocity braking and
-            # keep this reference through descent and automatic recovery.
             if (self.motion_controller.xy is not None and self.motion_ready
                     and not self.motion_fatal and self._odom_fresh(now)
                     and self._flight_ready(now) and self.odom is not None
@@ -531,14 +540,10 @@ class CeilingMotionMixin:
             self._capture_fused_height_reference(now)
             self.motion_contact_released = False
             self.motion_release_since = self.motion_release_last = self.motion_release_stamp = None
-            # A failed attachment has no HOLD reference: establish a separate abort-descent reference.
             if self._height_handover_enabled() and self.hold_pressure_pa is None and self._baro_fresh(now):
                 self.hold_pressure_pa = self.baro_pressure_pa
         elif new_state == S.STATE_RECOVERY_HOVER:
-            # If recovery is reached early, leave the pressure ramp and slew to recovery PI.
             self.motion_controller.detach_transition_elapsed = self.motion_settings.detach_thrust_transition_s
-            # If DETACH drifted into pause / beyond recovery drift limit, re-anchor XY
-            # at the detached hover position and clear the carry-over pause to avoid deadlock.
             if ((self.motion_paused or self.motion_drift > self.motion_settings.horizontal_drift_resume_m)
                     and self.motion_controller.xy is not None and not self.motion_fatal
                     and self._odom_fresh(now) and self.odom is not None and odometry_is_finite(self.odom)):
@@ -564,6 +569,7 @@ class CeilingMotionMixin:
             self.motion_paused = False
             self.motion_loss_at = self.motion_pause_at = None
 
+    # 释放条件：判断是否可结束当前吸顶运动控制
     def _motion_release_ready(self, now):
         if self.motion_contact_released:
             return True
@@ -584,6 +590,7 @@ class CeilingMotionMixin:
             self.motion_contact_released = True
         return self.motion_contact_released
 
+    # 恢复条件：检查离顶后是否已达到稳定要求
     def _ceiling_recovery_ready(self, now):
         if not getattr(self, 'motion_enabled', False):
             self.motion_recovery_ready = self._state_age_s(now) >= self.recovery_hover_time_s
@@ -619,6 +626,7 @@ class CeilingMotionMixin:
             self.motion_controller.horizontal.reset()
         return self.motion_recovery_ready
 
+    # 运动状态消息：填入当前控制目标、反馈和诊断
     def _apply_ceiling_motion_status(self, status, now, dt):
         if not getattr(self, 'motion_enabled', False):
             status.recovery_ready = self.state == S.STATE_RECOVERY_HOVER and self._ceiling_recovery_ready(now)
@@ -651,8 +659,6 @@ class CeilingMotionMixin:
             detach_contact = not released
         q = tuple(getattr(self.q_hover, k) for k in 'xyzw')
         velocity = linear_velocity_parent_frame(self.odom, self.odom_twist_in_child_frame)
-        # The lock records readiness/consent chronology, not an open-loop attitude.
-        # Keep position pull and velocity braking alive until POSCTL is confirmed.
         if free and self.motion_ready and not self.motion_fatal:
             p = self.odom.pose.pose.position
             sample = self.odom.header.stamp
@@ -696,7 +702,6 @@ class CeilingMotionMixin:
                     desired_vz = (controller.descent_velocity(z-target, self.detach_down_speed_mps, self.detach_height_kp, allow_climb=False)
                         if self.detach_height_velocity_enabled else clamp(self.detach_height_kp*(target-z), -self.detach_down_speed_mps, 0.))
                 if self.state == S.STATE_DETACH and not self.baro_handover_reached and not self.detach_height_velocity_enabled:
-                    # Reach the separation threshold in finite time, then brake in RECOVERY.
                     desired_vz = min(desired_vz, -min(s.detach_min_down_speed_mps, self.detach_down_speed_mps))
         if self.motion_paused or not self.motion_ready or self.motion_fatal or self.state == S.STATE_ABORT:
             desired_vz = 0.
@@ -705,7 +710,7 @@ class CeilingMotionMixin:
             desired_vz = 0.
             controller.vz_target = 0.
         if self.state in (S.STATE_ATTACH_CONTROL, S.STATE_SURFACE_HOLD):
-            controller.vz_target = 0.  # Contact pressure control must not keep integrating an ascent target.
+            controller.vz_target = 0.
         flow_glitch = bool(self._flow_height_enabled() and getattr(self, 'flow_height_glitch_active', False))
         braking = (self.state in (S.STATE_DETACH, S.STATE_RECOVERY_HOVER)
             and not flow_glitch
@@ -738,12 +743,11 @@ class CeilingMotionMixin:
                         and sample > self.motion_vertical_sample and output.header.stamp > self.motion_vertical_output):
                     sample_dt = min((sample-self.motion_vertical_sample).to_sec(),
                                     (output.header.stamp-self.motion_vertical_output).to_sec())
-                # Consume timestamps while paused too: never backfill a gap on resume.
                 if not active or self.motion_vertical_sample is None or self.motion_vertical_output is None or sample_dt > 0.:
                     self.motion_vertical_sample = sample
                     self.motion_vertical_output = output.header.stamp if active else None
                 if controller.detach_transition_active or braking or flow_glitch:
-                    sample_dt = 0.  # Do not wind up vertical integral during entry transition, braking, or laser glitch hold.
+                    sample_dt = 0.
                 thrust = controller.vertical_pi(vz_feedback, axis_z, self.detach_min_thrust,
                     detach_thrust_max, sample_dt)
                 if controller.detach_transition_active:

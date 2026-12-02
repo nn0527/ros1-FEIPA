@@ -1,12 +1,10 @@
-"""Incline return collective seeded from HOLD, with hover and tilt floors.
-
-Normalized collective is not a measurement of lift or contact force. This
-controller does not command descent or introduce a separate release phase.
-"""
+# 斜面回平支撑：计算离开斜面后维持高度的推力
 from .geometry import clamp
 
 
+# 斜面回平支撑：计算离开斜面后维持高度的推力
 class InclineReturnSupport:
+    # 支撑设置：初始化回平的高度与推力参考
     def __init__(self, controller, entry_thrust, entry_vertical_fraction,
                  rise_slew, fall_slew):
         self.controller = controller
@@ -21,6 +19,7 @@ class InclineReturnSupport:
         self.slew_limited = self.saturated = False
         self.reason = '倾角补偿回平：保留入口衔接，推力不低于悬停基准'
 
+    # 支撑更新：按实测倾角、高度和竖直速度修正推力
     def update(self, now, height, vz, vertical_fraction, actual_thrust,
                height_kp, velocity_kp):
         if now < self.at:
@@ -31,7 +30,6 @@ class InclineReturnSupport:
         self.at = now
         self.controller.update_range(height, vz, vertical_fraction, now,
             actual_thrust, height_kp, velocity_kp)
-        # A negative height/vz correction cannot cancel attitude support.
         tilt_floor = self.hover_floor/max(clamp(vertical_fraction, 0., 1.), .001)
         unlimited = max(self.controller.requested, tilt_floor)
         self.requested = clamp(unlimited, self.hover_floor, self.controller.max_thrust)

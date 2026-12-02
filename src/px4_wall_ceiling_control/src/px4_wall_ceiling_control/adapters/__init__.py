@@ -1,2 +1,2 @@
-"""ROS and MAVROS boundary adapters."""
+# 适配层包入口：供节点导入适配模块。
 

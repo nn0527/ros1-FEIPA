@@ -1,4 +1,4 @@
-"""Keep existing height/hover support; hand over after attitude stabilizes."""
+# 简化恢复适配模块：提供本文件中的适配方法。
 import math
 from px4_wall_ceiling_control.adapters.odometry import linear_velocity_parent_frame
 from px4_wall_ceiling_control.domain.geometry import rotate_vector
@@ -10,7 +10,9 @@ from px4_wall_ceiling_control.freshness import is_fresh_receipt, is_fresh_source
 from px4_wall_ceiling_control.msg import WallPerchStatus as W
 
 
+# 简化恢复适配：处理侧吸离墙回平后的悬停恢复
 class WallSimpleRecoveryMixin:
+    # 恢复开始：准备本轮参考与控制记录
     def _begin_simple_recovery(self, now):
         self.recover_baseline_axis = rotate_vector(self.recover_entry_attitude, (0., 0., 1.))
         self.recover_baseline_at = now
@@ -19,6 +21,7 @@ class WallSimpleRecoveryMixin:
         self.recover_height_captured = False
         self._capture_simple_recovery_height(now)
 
+    # 恢复高度记录：捕获用于悬停的高度基准
     def _capture_simple_recovery_height(self, now):
         if getattr(self, 'recover_height_captured', False):
             return True
@@ -26,22 +29,22 @@ class WallSimpleRecoveryMixin:
         if not self.detach_range_synced or not r.read_snapshot(now.to_sec()).valid:
             return False
         height = r.capture_recovery_target(now.to_sec())
-        c.reanchor(height)  # Keep thrust value/time/slew, clear only old height error/integral.
+        c.reanchor(height)
         self.detach_altitude_m = self.recovery_altitude_m = height
         self.vertical_reference_source = r.target_source
         self.detach_range_stable_since = self.detach_range_stable_source = None
         self.detach_range_stable_samples = 0
-        self.manager_handover_snapshot = None  # Old target-revision ACK cannot qualify.
+        self.manager_handover_snapshot = None
         self.recover_height_captured = True
         return True
 
+    # 脱离距离更新：收集离墙是否已有足够间距的证据
     def _update_simple_departure_clearance(self, now):
-        # No automatic retreat or wall-distance admission in captured RECOVER.
         self.departure_feedback_valid = False
         self.departure_clearance_reason = '已取消自动后退；仅等待姿态稳定后接管'
 
+    # 恢复参考姿态：取得当前恢复使用的基础姿态
     def _simple_recovery_baseline(self, now):
-        """Level toward verified, frozen POSCTL feedforward even while EKF restores."""
         previous = getattr(self, 'recover_baseline_axis', rotate_vector(self.recover_entry_attitude, (0., 0., 1.)))
         at = getattr(self, 'recover_baseline_at', now)
         dt = min(.05, max(0., (now-at).to_sec()))
@@ -58,12 +61,13 @@ class WallSimpleRecoveryMixin:
         self.recover_baseline_axis = previous
         return previous, trusted
 
+    # 恢复锁定状态：判断是否已进入捕获式恢复
     def _locked_recovery(self):
         return bool(getattr(self, 'recover_attitude_locked', False)
                     and self.state in (W.STATE_RECOVER, W.STATE_EXIT))
 
+    # 恢复速度准备：处理水平速度反馈与修正条件
     def _prepare_simple_recovery_velocity(self, now):
-        """Accept current valid feedback without pose dwell, PI or reacquire windows."""
         q = self._current_quaternion()
         estimate = getattr(self, 'horizontal_estimator', None)
         snapshot = getattr(self, 'horizontal_flow_snapshot', None)
@@ -98,6 +102,7 @@ class WallSimpleRecoveryMixin:
         self.horizontal_velocity_stable = bool(not reason and getattr(self, 'recover_stable', False))
         self._update_departure_clearance(now)
 
+    # 恢复姿态计算：在锁定参考上应用有效修正
     def _simple_recovery_attitude(self, now):
         baseline, trusted = self._simple_recovery_baseline(now)
         yaw = self.departure_yaw
@@ -114,17 +119,13 @@ class WallSimpleRecoveryMixin:
                 self.horizontal_velocity_reason = '可信悬停基准缺失，禁止猜测恢复姿态'
             elif not height_captured:
                 self.horizontal_velocity_reason = '恢复等待实际测距高度基准'
-            # Continue the existing smooth roll return even without velocity.
             return self.departure_attitude_controller.attitude(
                 baseline, attitude_from_axis_yaw(baseline, yaw), 0., yaw,
                 attitude_dt, max(math.radians(5.), math.acos(max(-1., min(1., baseline[2])))), 0.)
         previous = getattr(self, 'recovery_control_at', None)
         dt = min(.05, max(0., (now-previous).to_sec())) if previous is not None else 0.
         self.recovery_control_at = now
-        # Clear any earlier retreat target immediately, not through its ramp.
         self.recovery_horizontal_controller.target = (0., 0.)
-        # Five degrees after leveling; preserve a larger entry angle only
-        # while its baseline is smoothly moving inward, never jump its target.
         tilt_limit = max(math.radians(5.), math.acos(max(-1., min(1., baseline[2]))))
         heading = (math.cos(yaw), math.sin(yaw))
         left = (-heading[1], heading[0])
@@ -133,7 +134,6 @@ class WallSimpleRecoveryMixin:
         base_forward = sum(a*b for a, b in zip(baseline[:2], heading))
         forward_baseline = (base_forward*heading[0], base_forward*heading[1], baseline[2])
         controller = self.recovery_horizontal_controller
-        # Preserve the on-device independent lateral damping and roll slew.
         forward_attitude = controller.attitude(
             (0., 0.), (measured_forward*heading[0], measured_forward*heading[1]),
             yaw, dt, forward_baseline, integrate=False, max_tilt=tilt_limit)
@@ -145,6 +145,7 @@ class WallSimpleRecoveryMixin:
         self.horizontal_velocity_reason = '可信悬停基准零速修正；已取消自动后退，等待姿态稳定接管'
         return result
 
+    # 恢复稳定判断：检查姿态、速度和高度是否满足退出条件
     def _simple_recovery_stability(self, now):
         q = self._current_quaternion()
         reason = ''

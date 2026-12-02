@@ -1,4 +1,4 @@
-"""Explicit offline UI scenarios. No ROS, SSH, Docker or flight transports."""
+# 离线测试台：用预设数据模拟机器人和页面操作
 import copy
 import secrets
 import threading
@@ -32,7 +32,9 @@ SCENARIOS = {
 }
 
 
+# 模拟运行状态：管理离线场景以及页面看到的状态
 class MockRuntime:
+    # 场景初始化：准备模拟设备的默认配置和反馈
     def __init__(self):
         self.state = ConsoleState()
         self.scenario = 'grounded'
@@ -41,6 +43,7 @@ class MockRuntime:
         self.episode_started = time.time()-4.
         self._refresh()
 
+    # 选择场景：加载指定的模拟状态
     def select(self, scenario):
         if scenario not in SCENARIOS:
             raise ValueError('未知离线场景')
@@ -49,6 +52,7 @@ class MockRuntime:
         self.episode_started = time.time()-4.
         self._refresh()
 
+    # 刷新反馈：按当前场景生成各项设备和任务状态
     def _refresh(self):
         name, now = self.scenario, time.time()
         ceiling = name.startswith('ceiling_')
@@ -130,6 +134,7 @@ class MockRuntime:
         for key, value in values.items():
             self.state.update(key, value)
 
+    # 模拟启动：应用测试配置并更新启动状态
     def start(self, config):
         if self.state.snapshot()['status']['state']['value']['armed']:
             raise ValueError('离线场景仍为已解锁，不能重新配置启动')
@@ -138,6 +143,7 @@ class MockRuntime:
         self._refresh()
         return {'message': '离线模拟：基础程序已启动，仍为未解锁状态'}
 
+    # 模拟模式选择：记录网页选定的吸附任务
     def select_rc_mode(self, config):
         mode = (config or {}).get("mode")
         if mode not in ("ceiling", "wall", "incline"):
@@ -149,6 +155,7 @@ class MockRuntime:
         self._refresh()
         return {'message': '离线模拟：已选择测试台模式'}
 
+    # 模拟动作：核对场景是否允许操作，再切换到目标场景
     def _action(self, permission, scenario, message):
         self._refresh()
         if not self.state.snapshot()[permission]:
@@ -156,56 +163,70 @@ class MockRuntime:
         self.select(scenario)
         return {'message': '离线模拟：'+message}
 
+    # 模拟吸顶：切换到吸顶动作反馈
     def ceiling(self):
         return self._action('can_ceiling', 'ceiling_approach', '顶吸请求已提交，等待场景反馈')
 
+    # 模拟离顶：切换到离顶动作反馈
     def ceiling_detach(self):
         return self._action('can_ceiling_detach', 'ceiling_detach', '进入融合高度下降脱离')
 
+    # 模拟吸顶交回：生成确认交回后的模拟反馈
     def ceiling_handover(self, config):
         if (config or {}).get("recovery_lock_time") != self.episode_started:
             raise ValueError("恢复阶段已变化，请等待当前任务反馈")
         return self._action('can_ceiling_handover', 'ceiling_returned', '飞控已确认 POSCTL')
 
+    # 模拟贴墙：切换到贴墙动作反馈
     def wall(self):
         return self._action('can_wall', 'wall_wait', '进入手动接近等待')
 
+    # 模拟离墙：切换到离墙动作反馈
     def detach(self):
         return self._action('can_detach', 'range_rotating', '开始离墙翻转')
 
+    # 模拟取消等待：结束当前的贴墙等待场景
     def cancel_wait(self):
         return self._action('can_cancel_wait', 'wall_ready', '已取消贴墙等待')
 
 
+    # 模拟停机：更新为基础链路已停止的状态
     def stop(self, config=None):
         if self.state.snapshot()['status']['state']['value']['armed']:
             raise ValueError('离线场景仍为已解锁，请选择落地待命')
         self.select('grounded')
         return {'message': '离线模拟：基础链路已停止'}
 
+    # 模拟通信恢复：生成地面恢复之后的反馈
     def repair_mavros(self, config):
         if not config.get('grounded_confirmed') or self.state.snapshot()['status']['state']['value']['armed']:
             raise ValueError('连接修复需要落地未解锁确认')
         return {'message': '离线模拟：连接修复完成，没有启动外部进程'}
 
 
+# 模拟共享后台：让离线会话共用同一套模拟状态
 class MockHub:
+    # 共享后台初始化：创建模拟状态和会话记录
     def __init__(self):
         self.lock = threading.RLock()
         self.runtime = MockRuntime()
         self.broker = SharedBridge(self.runtime)
 
+    # 连接模拟后台：为当前设备创建离线会话连接
     def connect(self, label):
         return MockTransport(self, label)
 
 
+# 模拟会话连接：向单个浏览器提供离线状态和操作
 class MockTransport:
+    # 模拟连接初始化：保存设备身份和共享后台引用
     def __init__(self, hub, label):
         self.hub, self.identifier = hub, secrets.token_hex(16)
         self.last_snapshot = None
         self.closed = False
         hub.broker.connect(self.identifier, label)
 
+    # 模拟状态查询：整理当前会话、控制权和模拟设备反馈
     def status(self, config):
         with self.hub.lock:
             runtime = self.hub.runtime
@@ -231,6 +252,7 @@ class MockTransport:
             self.last_snapshot = copy.deepcopy(snapshot)
             return snapshot
 
+    # 模拟请求处理：检查会话权限并执行对应的模拟操作
     def request(self, action, config=None):
         with self.hub.lock:
             if action == 'mock_scenario':
@@ -243,6 +265,7 @@ class MockTransport:
                 raise ValueError('离线场景反馈中断，动作禁用')
             return self.hub.broker.request(self.identifier, action, config)
 
+    # 关闭模拟连接：移除当前设备的会话记录
     def close(self):
         with self.hub.lock:
             self.closed = True

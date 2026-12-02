@@ -1,4 +1,4 @@
-"""One ROS runtime, with authenticated SSH clients relayed over a local socket."""
+# 共享后台：让多个客户端通过同一套机器人程序查看状态和提交操作
 import json
 import os
 from pathlib import Path
@@ -7,7 +7,9 @@ import threading
 import time
 
 
+# 共享桥接：维护设备会话、操作权限和后端请求
 class SharedBridge:
+    # 桥接初始化：保存运行实例并准备会话记录和锁
     def __init__(self, runtime, clock=time.monotonic):
         self.runtime, self.clock = runtime, clock
         self.lock = threading.RLock()
@@ -16,18 +18,21 @@ class SharedBridge:
         self.owner_label = ""
         self.reserved_until = 0
 
+    # 设备连接：登记客户端及显示名称
     def connect(self, identifier, label):
         with self.lock:
             if identifier in self.clients:
                 raise ValueError("同一客户端已经连接")
             self.clients[identifier] = {"label": str(label)[:80], "push": True}
 
+    # 设备断开：移除会话并清理该设备持有的权限
     def disconnect(self, identifier):
         with self.lock:
             self.clients.pop(identifier, None)
             if self.owner == identifier:
                 self.reserved_until = self.clock() + 30
 
+    # 会话信息：返回控制权归属和连接设备等状态
     def metadata(self, identifier):
         with self.lock:
             if self.owner and self.owner not in self.clients and self.clock() >= self.reserved_until:
@@ -37,11 +42,11 @@ class SharedBridge:
                     "control": self.owner == identifier, "owner": self.owner_label,
                     "clients": len(self.clients), "owner_connected": self.owner in self.clients}
 
+    # 权限交接检查：判断当前飞控与任务状态是否允许更换网页操作者
     def safe_transfer(self):
         snapshot = self.runtime.state.snapshot()
         state = snapshot["status"]["state"]
         value = state.get("value") or {}
-        # Allow initial startup without MAVROS, but never transfer during an action.
         if snapshot.get("starting"):
             return False
         if not value:
@@ -58,8 +63,8 @@ class SharedBridge:
                       snapshot["status"]["owner"]["fresh"] and
                       snapshot["status"]["owner"]["value"] == 0)))
 
+    # 地面恢复许可：判断当前是否可以申请清理通信故障
     def recovery_available(self):
-        """Ground cleanup can recover lost authority, never grant flight control."""
         flight = self.runtime.state.snapshot()["status"]["state"]
         value = flight.get("value") or {}
         if flight["fresh"] and value.get("armed"):
@@ -67,6 +72,7 @@ class SharedBridge:
         return (not flight["fresh"] or not value.get("connected")
                 or not self.owner or self.owner not in self.clients)
 
+    # 操作分发：在同一把锁内检查权限并调用后端
     def request(self, identifier, action, config=None):
         with self.lock:
             meta = self.metadata(identifier)
@@ -96,19 +102,19 @@ class SharedBridge:
                 raise ValueError("当前为观察端；请先申请控制权")
             if not meta["push"] and action not in ("stop", "repair_mavros"):
                 raise ValueError("实时反馈已暂停，动作未发送")
-            # Ownership checks and dispatch are one critical section.
             return getattr(self.runtime, action)(config) if action in ("start", "select_rc_mode", "ceiling_handover", "stop", "repair_mavros") else getattr(self.runtime, action)()
 
 
+# 共享服务：建立本地套接字并管理客户连接
 def serve(runtime_factory, socket_path):
-    import fcntl  # Linux only; imported after selecting the Pi service entry.
+    import fcntl
     path = Path(socket_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(path) + ".lock", "a") as lock_file:
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return  # A concurrent SSH connection already started the service.
+            return
         path.unlink(missing_ok=True)
         broker = SharedBridge(runtime_factory())
         from px4_wall_ceiling_control.rc_startup import install as install_rc_startup
@@ -119,14 +125,15 @@ def serve(runtime_factory, socket_path):
         listener.listen(16)
         frame = {"encoded": "", "at": 0}
 
+        # 反馈采样：统一获取机器人状态供多个设备复用
         def sample():
             while True:
-                # Serialize telemetry once for all computers.
                 from px4_wall_ceiling_control.wall_console import finite_json
                 frame["encoded"] = json.dumps(finite_json({"type": "snapshot", "data": broker.runtime.state.snapshot()}), ensure_ascii=False, allow_nan=False) + "\n"
                 frame["at"] = time.monotonic()
                 time.sleep(.1)
 
+        # 设备通信循环：接收单个设备的命令并返回结果
         def client_loop(conn):
             conn.settimeout(5)
             identifier = None
@@ -136,9 +143,11 @@ def serve(runtime_factory, socket_path):
             alive.set()
             last_ping = [time.monotonic()]
             reader = conn.makefile("r", encoding="utf-8")
+            # 发送消息：通过当前连接写出反馈或回执
             def send(value, encoded=False):
                 with write_lock:
                     conn.sendall((value if encoded else json.dumps(value, ensure_ascii=False) + "\n").encode())
+            # 状态推送：按客户端设置发送实时反馈
             def stream():
                 previous = None
                 tick = 0
@@ -183,8 +192,6 @@ def serve(runtime_factory, socket_path):
                         data = broker.request(identifier, request.get("action"), request.get("config"))
                         send({"type": "reply", "id": request["id"], "ok": True, "data": data})
                     except Exception as error:
-                        # Unexpected startup failures must reply, not kill this
-                        # client thread and turn into an ambiguous UI timeout.
                         send({"type": "reply", "id": request.get("id"), "ok": False, "error": str(error)})
             except (OSError, ValueError, KeyError, TypeError):
                 pass
@@ -201,11 +208,12 @@ def serve(runtime_factory, socket_path):
             threading.Thread(target=client_loop, args=(conn,), daemon=True).start()
 
 
+# 桥接中继：在进程输入输出与本地共享服务之间转发消息
 def relay(worker):
-    """Thin SSH relay: no rospy, no independent subscriptions or sampling."""
     import subprocess
     import sys
     path = str(Path.home() / ".ros/wall_console/shared.sock")
+    # 连接后台：尝试连接共享服务套接字
     def connect():
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
@@ -227,6 +235,7 @@ def relay(worker):
             connection = connect()
         if connection is None:
             raise RuntimeError("共享桥接启动超时；查看 " + str(log_path))
+    # 上传请求：把客户端发来的消息转交给共享服务
     def upload():
         try:
             for line in sys.stdin:

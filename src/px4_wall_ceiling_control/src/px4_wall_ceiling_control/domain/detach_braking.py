@@ -1,16 +1,11 @@
-"""Bounded C2 reference replanning; this does not control/reset PX4 rate I.
-
-Angles/rates use radians. The reference may retract towards the measured
-attitude. A quintic is checked over its whole interval using Bernstein hulls,
-not just at controller samples. Replanning preserves position/velocity/
-acceleration, and the final unchanged goal is reached in finite time.
-"""
+# 贝塞尔曲线：计算轨迹给定进度上的值
 import math
 
 from .geometry import (clamp, quaternion_conjugate, quaternion_multiply,
                        quaternion_normalize, rotate_vector)
 
 
+# 贝塞尔曲线：计算轨迹给定进度上的值
 def _bezier(points, u):
     values = list(points)
     while len(values) > 1:
@@ -18,19 +13,20 @@ def _bezier(points, u):
     return values[0]
 
 
+# 轨迹求导：计算控制点对应的变化率
 def _derivative(points, duration):
     return [(len(points)-1) * (b-a) / duration for a, b in zip(points, points[1:])]
 
 
+# 边界检查：判断曲线是否落在允许范围内
 def _bounded(points, low, high, depth=12):
-    # Convex hull containment proves the whole Bezier curve is bounded.
     eps = 1.e-9
     if min(points) >= low-eps and max(points) <= high+eps:
         return True
     if points[0] < low-eps or points[0] > high+eps or points[-1] < low-eps or points[-1] > high+eps:
         return False
     if depth == 0:
-        return False  # Conservative rejection, never accept an unproven curve.
+        return False
     left, right, row = [points[0]], [points[-1]], list(points)
     while len(row) > 1:
         row = [(a+b)*.5 for a, b in zip(row, row[1:])]
@@ -39,7 +35,9 @@ def _bounded(points, low, high, depth=12):
             and _bounded(list(reversed(right)), low, high, depth-1))
 
 
+# 五次轨迹段：表示一段平滑的离墙转动
 class QuinticSegment:
+    # 轨迹段设置：按起止条件构造轨迹
     def __init__(self, p, v, a, goal, duration, end_rate=0., end_accel=0.):
         if not all(math.isfinite(x) for x in (p, v, a, goal, duration, end_rate, end_accel)) or duration <= 0.:
             raise ValueError('invalid quintic boundary')
@@ -50,17 +48,21 @@ class QuinticSegment:
         self.velocities = _derivative(self.points, duration)
         self.accelerations = _derivative(self.velocities, duration)
 
+    # 轨迹采样：计算给定时刻的角度和转动状态
     def evaluate(self, t):
         u = clamp(t/self.duration, 0., 1.)
         return tuple(_bezier(c, u) for c in (self.points, self.velocities, self.accelerations))
 
+    # 轨迹限值：核对本段是否满足运动边界
     def within_bounds(self, position_min, position_max, max_rate, max_accel):
         return (_bounded(self.points, position_min, position_max)
                 and _bounded(self.velocities, -max_rate, max_rate)
                 and _bounded(self.accelerations, -max_accel, max_accel))
 
 
+# 制动轨迹：分步推进离墙转动并按要求减速
 class BrakingTrajectory:
+    # 规划器设置：初始化轨迹、目标和限幅参数
     def __init__(self, angle, rate=0., accel=0., max_angle=math.pi/2.,
                  max_rate=math.radians(56.25), max_accel=math.radians(180.),
                  min_duration=.4, max_duration=3., replan_interval=.10):
@@ -84,6 +86,7 @@ class BrakingTrajectory:
         self.replan_rejected = False
         self.capture = False
 
+    # 轨迹规划：根据当前状态和目标生成下一段
     def _plan(self, goal):
         duration = self.min_duration
         while True:
@@ -100,11 +103,8 @@ class BrakingTrajectory:
                 return False
             duration = min(self.max_duration, duration*1.12)
 
+    # 加速度衔接：先处理现有加速度再继续规划
     def _capture_acceleration(self, goal):
-        # A reference approaching the speed cap with outward acceleration may
-        # have no single rest-end quintic to a distant retract goal. First
-        # unwind acceleration with constant jerk, preserving all three initial
-        # derivatives and checking the same full-interval bounds.
         if abs(self.accel) < 1.e-8:
             return False
         duration = .05
@@ -125,6 +125,7 @@ class BrakingTrajectory:
             duration *= .5
         return False
 
+    # 轨迹推进：按指定时间步更新角度、速度和加速度
     def step(self, dt, goal):
         if not all(math.isfinite(x) for x in (dt, goal)) or dt < 0.:
             raise ValueError('invalid braking step')
@@ -140,20 +141,17 @@ class BrakingTrajectory:
             if not self._plan(goal) and (self.segment is None or capture_finished):
                 if capture_finished or not self._capture_acceleration(goal):
                     raise RuntimeError('no bounded braking splice')
-            # If replanning is infeasible, finish the previous bounded segment;
-            # the adapter reports rejection and the absolute timeout still runs.
         consumed = min(dt, max(0., self.duration-self.elapsed))
         self.elapsed = min(self.duration, self.elapsed+consumed)
         self.since_replan += consumed
         self.angle, self.rate, self.accel = self.segment.evaluate(self.elapsed)
         self.done = bool(not self.capture and self.elapsed >= self.duration and self.goal == 0. and goal == 0.)
         if self.capture and dt-consumed > 1.e-10:
-            # The capture endpoint has nonzero velocity. Consume the remainder
-            # in the next segment instead of inserting a sample-time pause.
             return self.step(dt-consumed, goal)
         return self.angle
 
 
+# 允许角速度：依据剩余角度和制动能力计算速度上限
 def allowed_rate(remaining, decel, delay, margin, max_rate):
     if (not all(math.isfinite(x) for x in (remaining, decel, delay, margin, max_rate))
             or decel <= 0. or min(delay, margin, max_rate) < 0.):
@@ -162,6 +160,7 @@ def allowed_rate(remaining, decel, delay, margin, max_rate):
     return min(max_rate, max(0., math.sqrt((decel*delay)**2+2.*decel*distance)-decel*delay))
 
 
+# 制动目标：根据剩余转角和实际速度确定减速目标
 def braking_goal(remaining, closing_rate, allowed, attitude_gain, rate_damping, max_lead, max_angle):
     if (not all(math.isfinite(x) for x in (remaining, closing_rate, allowed, attitude_gain,
                                          rate_damping, max_lead, max_angle))
@@ -171,32 +170,32 @@ def braking_goal(remaining, closing_rate, allowed, attitude_gain, rate_damping, 
     return clamp(remaining-lead, 0., max_angle)
 
 
+# 回平转轴：把离墙姿态转换成绕参考轴的转角
 class ReturnAxis:
-    """Signed twist coordinate about the actual published return axis.
-
-    q maps body FLU to world ENU. Body rates must be converted before calling
-    closing_rate when an odometry provider uses world-frame twist.
-    """
+    # 转轴设置：用起止姿态建立回平参考
     def __init__(self, hover, seed):
         self.hover = quaternion_normalize(hover)
         q = self._relative(seed)
         norm = math.sqrt(sum(x*x for x in q[:3]))
         self.axis = tuple(x/norm for x in q[:3]) if norm > 1.e-8 else (0., 1., 0.)
 
+    # 相对旋转：求出相对参考姿态的转动
     def _relative(self, q):
         relative = quaternion_multiply(quaternion_conjugate(self.hover), quaternion_normalize(q))
         return tuple(-x for x in relative) if relative[3] < 0. else relative
 
+    # 回平角度：算出指定姿态在回平轴上的转角
     def angle(self, q):
         relative = self._relative(q)
         return 2.*math.atan2(sum(x*y for x, y in zip(relative[:3], self.axis)), relative[3])
 
+    # 回平姿态：从指定转角重建姿态四元数
     def quaternion(self, angle):
         return quaternion_normalize(quaternion_multiply(self.hover,
             tuple(x*math.sin(angle*.5) for x in self.axis)+(math.cos(angle*.5),)))
 
+    # 靠近目标的速度：从机身转速算出回平轴上的角速度
     def closing_rate(self, q, body_rate):
-        # Exact derivative of the signed twist coordinate, also off the plane.
         relative = self._relative(q)
         derivative = tuple(.5*x for x in quaternion_multiply(relative, tuple(body_rate)+(0.,)))
         s = sum(x*y for x, y in zip(relative[:3], self.axis))

@@ -1,17 +1,16 @@
-"""Final recovery target cone and separate thrust-axis/yaw slew limits.
-
-Horizontal command is a normalized thrust proxy, not force or acceleration.
-"""
+# 姿态轴与航向：提取用于恢复限幅的机体轴方向和航向
 import math
 from px4_wall_ceiling_control.domain.geometry import (
     quaternion_normalize, quaternion_multiply, euler_from_quaternion, rotate_vector, clamp)
 
 
+# 姿态轴与航向：提取用于恢复限幅的机体轴方向和航向
 def axis_yaw(q):
     q = quaternion_normalize(q)
     return rotate_vector(q, (0.0, 0.0, 1.0)), euler_from_quaternion(q)[2]
 
 
+# 倾角锥限幅：把目标轴方向约束在可用倾角内
 def cone_axis(axis, limit):
     horizontal = math.hypot(axis[0], axis[1])
     tilt = math.atan2(horizontal, axis[2])
@@ -23,8 +22,8 @@ def cone_axis(axis, limit):
             axis[1] / horizontal * math.sin(limit), math.cos(limit))
 
 
+# 姿态重建：根据机体轴方向和航向生成四元数
 def attitude_from_axis_yaw(axis, yaw):
-    # Reconstruct Euler heading with the exact world-frame thrust axis.
     x = math.cos(yaw)*axis[0] + math.sin(yaw)*axis[1]
     y = -math.sin(yaw)*axis[0] + math.cos(yaw)*axis[1]
     roll = math.asin(clamp(-y, -1.0, 1.0))
@@ -35,8 +34,8 @@ def attitude_from_axis_yaw(axis, yaw):
     return quaternion_normalize(quaternion_multiply(qy, quaternion_multiply(qp, qr)))
 
 
+# 恢复姿态限幅：约束最终倾角、倾斜速度和偏航速度
 def limit_recovery_attitude(desired, previous, dt, max_tilt, tilt_rate, yaw_rate):
-    """Return final q, whether entry/history needed an immediate cone projection."""
     axis, yaw = axis_yaw(desired)
     axis = cone_axis(axis, max_tilt)
     if previous is None:

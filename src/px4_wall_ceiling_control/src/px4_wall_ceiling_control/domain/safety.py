@@ -1,6 +1,7 @@
-"""Side-effect-free flight-state safety checks."""
+# 飞行状态检查：检查连接、解锁和飞行模式是否满足任务要求
 
 
+# 飞行状态检查：检查连接、解锁和飞行模式是否满足任务要求
 def flight_state_ready(
     state,
     state_is_fresh,

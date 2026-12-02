@@ -1,8 +1,10 @@
-"""Measured-tilt priority for recovery, independent of velocity feedback epochs."""
+# 恢复倾角保护：判断回平过程中是否出现持续的倾角异常
 import math
 
 
+# 恢复倾角保护：判断回平过程中是否出现持续的倾角异常
 class RecoveryTiltGuard:
+    # 保护设置：准备倾角门限、时限和记录状态
     def __init__(self, soft, stop, hard, hold_s, max_gap_s, resume_rate):
         values = (soft, stop, hard, hold_s, max_gap_s, resume_rate)
         if (not all(math.isfinite(v) and v > 0 for v in values)
@@ -13,6 +15,7 @@ class RecoveryTiltGuard:
         self.paused = False
         self.reset()
 
+    # 保护清理：重置当前倾角判定记录
     def reset(self, preserve_pause=True):
         self.paused = self.paused if preserve_pause else False
         self.weight = 0. if self.paused else 1.
@@ -20,10 +23,12 @@ class RecoveryTiltGuard:
         self.since_source = self.since_at = None
         self.samples = 0
 
+    # 保护暂停：暂停当前倾角判定的积累
     def suspend(self):
         self.paused = True
         self.reset()
 
+    # 倾角更新：按新反馈检查是否触发保护
     def update(self, now, source, tilt, rate):
         if (not all(math.isfinite(v) for v in (now, source, tilt, rate))
                 or source <= 0 or tilt < 0 or rate < 0):
@@ -44,7 +49,6 @@ class RecoveryTiltGuard:
                 if self.since_source is None:
                     self.since_source, self.since_at = source, now
                 self.samples += 1
-                # Both real elapsed time and distinct source samples must qualify.
                 if (self.samples >= 2 and source-self.since_source >= self.hold_s-1.e-9
                         and now-self.since_at >= self.hold_s-1.e-9):
                     self.paused = False

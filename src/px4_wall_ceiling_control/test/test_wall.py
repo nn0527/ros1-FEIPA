@@ -712,8 +712,7 @@ def _attachment_safety_cases():
     from sensor_msgs.msg import Range
     from std_msgs.msg import Bool
 
-    from px4_wall_ceiling_control.adapters.odometry import vertical_speed_enu_mps
-    from px4_wall_ceiling_control.adapters.takeoff_height import TakeoffHeightReference
+    from px4_wall_ceiling_control.adapters.odometry import TakeoffHeightReference, vertical_speed_enu_mps
     from px4_wall_ceiling_control.domain.geometry import (
         follow_rotation_about_body_z,
         quaternion_angle,
@@ -15448,7 +15447,7 @@ def _takeoff_height_cases():
     import unittest
 
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
-    from px4_wall_ceiling_control.adapters.takeoff_height import TakeoffHeightReference
+    from px4_wall_ceiling_control.adapters.odometry import TakeoffHeightReference
 
 
     class TakeoffHeightTests(unittest.TestCase):

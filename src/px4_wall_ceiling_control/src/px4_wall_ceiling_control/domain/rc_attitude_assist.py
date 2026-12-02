@@ -1,4 +1,4 @@
-"""Bounded RC attitude trim for the single MAVROS attitude publisher."""
+# 摇杆比例：按端点和中位把遥控读数换成标准比例
 
 import math
 
@@ -9,8 +9,8 @@ from px4_wall_ceiling_control.domain.geometry import (
 from px4_wall_ceiling_control.freshness import clamp
 
 
+# 摇杆比例：按端点和中位把遥控读数换成标准比例
 def stick_fraction(channels, index, low, center, high, deadzone, reverse=False):
-    """Return a calibrated stick value in [-1, 1], or None for bad input."""
 
     if index < 0 or index >= len(channels) or not low < center < high:
         return None
@@ -26,8 +26,8 @@ def stick_fraction(channels, index, low, center, high, deadzone, reverse=False):
     return math.copysign((abs(value) - deadzone) / (1.0 - deadzone), value)
 
 
+# 遥控姿态修正：在目标姿态上叠加横滚和俯仰调整
 def trim_attitude(quaternion, roll_rad, pitch_rad):
-    """Apply small body-axis trims after the behavior's base orientation."""
 
     roll = (math.sin(roll_rad / 2.0), 0.0, 0.0, math.cos(roll_rad / 2.0))
     pitch = (0.0, math.sin(pitch_rad / 2.0), 0.0, math.cos(pitch_rad / 2.0))
@@ -36,5 +36,6 @@ def trim_attitude(quaternion, roll_rad, pitch_rad):
     )
 
 
+# 变化速度限制：让本轮目标只向期望值移动允许的步长
 def slew(previous, desired, max_step):
     return previous + clamp(desired - previous, -max_step, max_step)

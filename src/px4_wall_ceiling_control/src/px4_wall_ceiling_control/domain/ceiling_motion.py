@@ -1,4 +1,4 @@
-"""Ceiling-specific motion envelope; positions/velocities use world ENU."""
+# 吸顶运动参数：集中保存接近、悬停和恢复的控制设置
 import math
 from dataclasses import dataclass, fields
 
@@ -8,6 +8,7 @@ from px4_wall_ceiling_control.domain.recovery_attitude_limits import (
 )
 
 
+# 吸顶运动参数：集中保存接近、悬停和恢复的控制设置
 @dataclass(frozen=True)
 class CeilingMotionSettings:
     odom_vertical_jump_m: float = .25
@@ -72,10 +73,12 @@ class CeilingMotionSettings:
     odom_position_jump_m: float = .75
     odom_yaw_jump_deg: float = 20.
 
+    # 参数读取：从指定配置入口取得参数值
     @classmethod
     def read(cls, getter):
         return cls(**{f.name: float(getter('~' + f.name, f.default)) for f in fields(cls)})
 
+    # 默认值调整：完成参数对象创建后的设置
     def __post_init__(self):
         if any(not math.isfinite(getattr(self, f.name)) or getattr(self, f.name) <= 0
                for f in fields(self) if f.name != 'motion_flow_future_tolerance_s'):
@@ -97,7 +100,9 @@ class CeilingMotionSettings:
             raise ValueError('invalid ceiling motion envelope/hysteresis')
 
 
+# 吸顶运动控制器：计算水平姿态与竖直控制目标
 class CeilingMotionController:
+    # 控制器设置：保存参数并准备控制记录
     def __init__(self, settings):
         self.settings = settings
         self.horizontal = HorizontalVelocityController(
@@ -106,6 +111,7 @@ class CeilingMotionController:
             settings.horizontal_integral_limit_mps2)
         self.reset()
 
+    # 控制重置：清理积分和本轮参考
     def reset(self):
         self.horizontal.reset()
         self.xy = None
@@ -120,6 +126,7 @@ class CeilingMotionController:
         self.detach_transition_elapsed = 0.
         self.detach_transition_command = None
 
+    # 离顶过渡开始：记录离顶时用于平滑衔接的推力
     def begin_detach_transition(self, entry, baseline):
         self.detach_transition_active = True
         self.detach_transition_elapsed = 0.
@@ -128,14 +135,13 @@ class CeilingMotionController:
         self.detach_transition_rate = max(self.settings.detach_thrust_handover_slew_per_s,
             abs(entry-baseline)/self.settings.detach_thrust_transition_s)
 
+    # 离顶过渡推力：按过渡进度从起点调整推力
     def detach_transition_thrust(self, requested, dt, advance=True, brake=False):
-        """Quick entry-to-baseline ramp, then slew into PI without a second step."""
         if not self.detach_transition_active:
             return requested
         dt = min(.05, max(0., dt)) if advance else 0.
         duration = self.settings.detach_thrust_transition_s
         if brake:
-            # An already excessive descent must not wait for a pressure reduction.
             self.detach_transition_elapsed = duration
             self.detach_transition_command = max(self.detach_transition_command, requested)
         elif self.detach_transition_elapsed < duration-1e-9:
@@ -151,51 +157,50 @@ class CeilingMotionController:
             self.detach_transition_active = False
         return self.detach_transition_command
 
+    # 下降速度：根据离顶目标计算下降指令
     def descent_velocity(self, height_error, speed_limit, height_kp, allow_climb=True):
-        """Mirror ascent's distance/proportional/braking envelope; ENU positive up."""
         if height_error <= 0.:
             return min(.10, -height_kp*height_error) if allow_climb else 0.
         return -min(speed_limit, height_kp*height_error,
                     math.sqrt(2.*self.settings.vertical_target_acceleration_mps2*height_error))
 
+    # 恢复速度：按恢复高度偏差计算升降目标
     def recovery_velocity(self, height_error, speed_limit):
-        """Brake inside the accepted height band; return to its nearest edge outside."""
         tolerance = self.settings.recovery_height_tolerance_m
         excess = max(0., abs(height_error)-tolerance)
         error = math.copysign(excess, height_error)
         return self.descent_velocity(error, speed_limit, self.settings.recovery_height_kp)
 
+    # 竖直反馈控制：根据实际升降速度修正推力
     def vertical_pi(self, measured, axis_z, minimum, maximum, integral_dt=0.):
-        """Sample-gated PI with conditional anti-windup at the final thrust limits."""
         error = self.vz_target-measured
         dt = integral_dt if 0. < integral_dt <= .20 else 0.
         candidate = max(-self.settings.detach_integral_limit,
                         min(self.settings.detach_integral_limit,
                             self.vertical_integral+self.settings.detach_velocity_ki*error*dt))
         raw = (self.vertical_support+self.settings.vertical_speed_kp*error+candidate)/axis_z
-        # Stop accumulating into saturation; opposite errors can unwind it.
         if not ((raw < minimum and error < 0.) or (raw > maximum and error > 0.)):
             self.vertical_integral = candidate
         raw = (self.vertical_support+self.settings.vertical_speed_kp*error+self.vertical_integral)/axis_z
         return max(minimum, min(maximum, raw))
 
+    # 下降制动推力：按速度反馈限制下降并减速
     def descent_braking_thrust(self, requested, measured, axis_z, minimum, maximum):
-        """Enforce upward braking support without clipping measured ENU velocity."""
         excess = -measured-self.settings.detach_brake_speed_mps
         if excess <= 0.:
             return requested
-        # A negative descent integral must not cancel the overspeed brake.
         floor = (self.vertical_support+self.settings.vertical_speed_kp*excess)/axis_z
         return max(minimum, min(maximum, max(requested, floor)))
 
+    # 悬停参考捕获：保存位置和姿态目标所需的飞行参考
     def capture(self, xy, yaw, axis, thrust):
         self.reset()
         self.xy, self.yaw, self.axis = tuple(xy), yaw, tuple(axis)
         self.capture_yaw, self.capture_axis = yaw, tuple(axis)
         self.vertical_support = thrust * axis[2]
 
+    # 航向跟随：更新当前使用的航向参考
     def follow_heading(self, yaw):
-        """Rotate body-fixed equilibrium trim into world ENU at the new heading."""
         delta = yaw - self.capture_yaw
         c, s = math.cos(delta), math.sin(delta)
         ax0, ay0, az0 = self.capture_axis
@@ -203,9 +208,11 @@ class CeilingMotionController:
         self.axis = (c * ax0 - s * ay0, s * ax0 + c * ay0, az0)
         return attitude_from_axis_yaw(self.axis, yaw)
 
+    # 水平偏移：根据位置反馈判断离基准有多远
     def drift(self, xy):
         return math.hypot(*(a-b for a, b in zip(self.xy, xy))) if self.xy is not None else math.inf
 
+    # 目标姿态：把水平控制要求转换成机身朝向
     def attitude(self, xy, velocity, dt, integrate=False, integral_dt=0., applied_axis=None, position_weight=1., contact=False):
         s = self.settings
         error = tuple(a-b for a, b in zip(self.xy, xy))
@@ -219,14 +226,15 @@ class CeilingMotionController:
             integrate=integrate, integral_dt=integral_dt,
             max_tilt=math.radians(tilt_deg), applied_axis=applied_axis)
 
+    # 竖直目标：生成本轮升降与推力目标
     def vertical_target(self, desired, dt):
         step = self.settings.vertical_target_acceleration_mps2 * max(0., min(.05, dt))
         self.vz_target += max(-step, min(step, desired-self.vz_target))
         return self.vz_target
 
 
+# 吸顶姿态限幅：约束最终倾角、航向和姿态变化速度
 def limit_ceiling_attitude(desired, previous, dt, yaw_reference, settings, contact=False, follow_hold_yaw=False):
-    """Limit the FINAL target, after RC trim; a hard cone overrides slew on entry."""
     from px4_wall_ceiling_control.domain.geometry import rotate_vector, euler_from_quaternion
     yaw = euler_from_quaternion(desired)[2]
     offset = math.atan2(math.sin(yaw-yaw_reference), math.cos(yaw-yaw_reference))
@@ -235,7 +243,6 @@ def limit_ceiling_attitude(desired, previous, dt, yaw_reference, settings, conta
     tilt = math.radians(settings.contact_max_tilt_deg if contact else settings.attitude_max_tilt_deg)
     target = attitude_from_axis_yaw(cone_axis(rotate_vector(desired, (0., 0., 1.)), tilt), yaw_reference+offset)
     if follow_hold_yaw and previous is not None:
-        # HOLD follows measured wheel rotation; rotate body-fixed previous tilt with heading too.
         prev_axis = rotate_vector(previous, (0., 0., 1.))
         prev_yaw = euler_from_quaternion(previous)[2]
         dyaw = (yaw_reference + offset) - prev_yaw

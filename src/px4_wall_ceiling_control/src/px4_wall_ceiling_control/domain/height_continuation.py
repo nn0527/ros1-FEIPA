@@ -1,13 +1,10 @@
-"""Sample-driven, time-bounded suspension of departure height correction.
-
-This class never fabricates height or velocity. Safety/authority freshness is
-checked by the ROS adapter; this component only assesses consistent samples.
-Budgets include verification and correction blending; reset is for a new maneuver.
-"""
+# 高度续接：在高度反馈短暂跳变时维持有界的控制参考
 import math
 
 
+# 高度续接：在高度反馈短暂跳变时维持有界的控制参考
 class HeightContinuation:
+    # 续接设置：保存跳变阈值、时间和姿态限制
     def __init__(self, jump_m=.25, entry_tilt_deg=30., episode_s=1.2,
                  total_s=1.5, confirm_s=.30, min_samples=4, max_gap_s=.20,
                  step_residual_m=.05, residual_rate_mps=.20,
@@ -29,6 +26,7 @@ class HeightContinuation:
         self.blend_s = blend_s
         self.reset()
 
+    # 续接重置：清除当前异常和待恢复样本
     def reset(self):
         self.state = 'NORMAL'
         self.previous = None
@@ -41,21 +39,26 @@ class HeightContinuation:
         self.weight = 1.
         self.failure = ''
 
+    # 续接就绪：判断当前是否已有可用的高度参考
     @property
     def ready(self):
         return self.state == 'NORMAL' and not self.failure
 
+    # 续接失败：记录不能再使用续接的原因
     def fail(self, reason):
         self.state, self.failure, self.weight = 'FAILED', reason, 0.
         self.window = []
 
+    # 异常用时：计算本轮异常已持续多久
     def episode_age(self, now):
         return 0. if self.episode_at is None else max(0., now-self.episode_at)
 
+    # 样本窗口初始化：为重新确认高度准备起始样本
     def _seed_window(self, sample, qualified):
         self.window = [sample] if qualified else []
         self.window_residual = 0.
 
+    # 高度观察：检查高度与速度数据并推进续接或恢复
     def observe(self, now, source, height, velocity, tilt_deg):
         self.reanchor_height = None
         if self.state == 'FAILED':
@@ -76,7 +79,6 @@ class HeightContinuation:
                 self.fail('高度续接实测倾角越界')
                 return
         self.last_now = now
-        # Old/duplicate samples never move the high-water mark or recovery window.
         if self.previous is not None and source <= self.previous[0]:
             return
         sample = (source, height, velocity, now)

@@ -1,8 +1,4 @@
-"""Incline profile on the existing wall ownership/output transport.
-
-This is a separate state machine, not a second MAVROS publisher. Existing
-wall and ceiling controllers are unchanged unless MODE_INCLINE is selected.
-"""
+# 斜面任务适配模块：提供本文件中的适配方法。
 import math
 import uuid
 from dataclasses import replace
@@ -18,6 +14,7 @@ from px4_wall_ceiling_control.domain.incline_attachment import InclineAttachment
 from px4_wall_ceiling_control.freshness import is_fresh_receipt, is_fresh_source
 
 
+# 斜面任务适配：把斜面状态机接到决策节点
 class InclineAttachmentMixin(InclineApproachMixin):
     INCLINE_STATES = {
         'WAIT': W.STATE_IDLE, 'APPROACH': W.STATE_SLOW_APPROACH,
@@ -27,6 +24,7 @@ class InclineAttachmentMixin(InclineApproachMixin):
         'LAND': W.STATE_ABORT, 'LAND_HANDOFF': W.STATE_ABORT, 'ABORT_DONE': W.STATE_IDLE,
     }
 
+    # 斜面初始化：加载独立配置与任务状态
     def _init_incline(self):
         self.incline_settings = InclineSettings.read(
             lambda key, default: rospy.get_param('/incline_attachment/' + key, default))
@@ -36,9 +34,8 @@ class InclineAttachmentMixin(InclineApproachMixin):
         self.incline_feedback = None
         self._init_incline_approach()
 
+    # 操作消息：识别斜面任务选择及相关操作
     def _incline_on_operator(self, message):
-        # Selection is latched during a maneuver; a different mode only cancels
-        # the old action. It cannot turn an attached incline into a wall profile.
         if self.state == W.STATE_IDLE:
             selected = message.mode == O.MODE_INCLINE and message.enable_control
             if not selected and self.incline.phase in ('WAIT', 'ABORT_DONE'):
@@ -54,9 +51,8 @@ class InclineAttachmentMixin(InclineApproachMixin):
                 self.incline_approach_reference = self.incline_approach_base = None
                 self.incline_approach_candidate_axis = None
 
+    # 脱离航向：锁存斜面脱离时使用的航向参考
     def _incline_latch_detach_yaw(self, now):
-        # Called under feedback_lock by the detach subscriber. Do not wait for
-        # the next control tick, which may already contain a different yaw.
         f = self._incline_feedback_at(now)
         accepted = self.incline.latch_detach_yaw(f)
         if accepted:
@@ -65,11 +61,13 @@ class InclineAttachmentMixin(InclineApproachMixin):
                 self.incline.detach_yaw_reference_stamp, self.incline.detach_yaw_request_at)
         return accepted
 
+    # 任务请求：判断斜面操作是否仍然有效
     def _incline_requested(self, now):
         return bool(self.decision_enabled and self.operator is not None
             and self.operator.enable_control and self.operator.mode == O.MODE_INCLINE
             and is_fresh_receipt(self.operator_received_at, self.operator_timeout_s, now))
 
+    # 斜面反馈：汇集本轮测距、姿态、飞控与实际输出
     def _incline_feedback_at(self, now):
         q = self._current_quaternion()
         pose_valid = self._odom_fresh(now) and q is not None
@@ -85,8 +83,6 @@ class InclineAttachmentMixin(InclineApproachMixin):
                 rate = (omega.x, omega.y, omega.z)
                 if not self.odom_twist_in_child_frame:
                     rate = rotate_vector(quaternion_conjugate(q), rate)
-                # MAVROS feedback uses the same bounded source-clock lead as
-                # side-wall control; receipt and source timeouts still apply.
                 pose_valid = bool(is_fresh_source(self.odom.header.stamp, self.odom_timeout_s, now)
                     and all(math.isfinite(v) for v in (*q, *rate, height, vz, speed))
                     and abs(sum(v*v for v in q)-1.) <= .01)
@@ -111,6 +107,7 @@ class InclineAttachmentMixin(InclineApproachMixin):
             applied_thrust=output.thrust if output else math.nan,
             output_stamp=output.header.stamp.to_sec() if output else 0.)
 
+    # 前距准入：检查前向读数是否在规定范围并保持足够久
     def _incline_front_ready(self, f):
         if not f.front_valid or f.front > self.incline_settings.front_ready_distance_m:
             self.incline_ready_since = self.incline_ready_stamp = None
@@ -122,11 +119,13 @@ class InclineAttachmentMixin(InclineApproachMixin):
             self.incline_ready_stamp = stamp
         return self.incline_ready_stamp-self.incline_ready_since >= self.incline_settings.front_ready_hold_s-1e-8
 
+    # 起始高度：确认相对地面高度满足斜面准入
     def _incline_entry_height_ready(self):
         height = self._entry_height()
         return bool(height is not None and math.isfinite(height)
                     and height > self.incline_settings.min_entry_height_m)
 
+    # 斜面循环：准备反馈并推进任务，生成本轮控制输出
     def _incline_cycle(self, now):
         engine = self.incline
         old = engine.phase
@@ -143,8 +142,6 @@ class InclineAttachmentMixin(InclineApproachMixin):
         live_mode = (flight is not None and is_fresh_receipt(self.flight_state_received_at, self.state_timeout_s, now)
                      and is_fresh_source(flight.header.stamp, self.state_timeout_s, now))
         if engine.phase in engine.ACTIVE and live_mode and (not flight.armed or flight.mode.upper() != 'OFFBOARD'):
-            # Pilot/flight-controller takeover is terminal. Never re-enter the
-            # old trajectory when OFFBOARD later reappears.
             engine.phase, engine.reason = 'ABORT_DONE', '斜墙外部模式接管，释放旧任务'
         elif engine.phase == 'WAIT':
             if requested and failure:
@@ -157,8 +154,6 @@ class InclineAttachmentMixin(InclineApproachMixin):
                         and self._incline_approach_begin(f)):
                     seed = self.incline_approach_prestream or self.q_hover
                     if engine.start(f, seed, self.incline_approach_takeover):
-                        # Preserve the POSCTL -> OFFBOARD edge reference/base,
-                        # including loss before the front-distance flip gate.
                         engine.reference_height = self.incline_approach_reference
                         engine.base = self.incline_approach_base
                         self.maneuver_id = uuid.uuid4().hex
@@ -168,8 +163,6 @@ class InclineAttachmentMixin(InclineApproachMixin):
             if engine.phase == 'APPROACH' and failure:
                 engine.abort(f, failure)
             else:
-                # Share wall range/velocity admission to contact transitions;
-                # never authorize a flip using unhealthy or paused feedback.
                 step_feedback = f
                 if engine.phase == 'APPROACH' and (
                         not self._incline_approach_ranges_ready(now) or not self.horizontal_velocity_ready):
@@ -179,7 +172,6 @@ class InclineAttachmentMixin(InclineApproachMixin):
               and self.flight_state_received_at.to_sec() > engine.entered
               and flight.header.stamp.to_sec() > engine.entered):
             if not flight.armed:
-                # Keep ABORT_DONE latched until the operator releases the old request.
                 engine.phase = 'ABORT_DONE'
                 engine.reason = 'PX4已上锁，结束斜墙中止：' + engine.fault
                 engine.q, engine.thrust = None, math.nan
@@ -187,7 +179,6 @@ class InclineAttachmentMixin(InclineApproachMixin):
                 ready = False
                 self._reset_horizontal_gate('斜墙上锁复位')
             elif engine.phase == 'LAND' and flight.mode.upper() != 'OFFBOARD':
-                # Stop offering output after handoff, but keep reporting ABORT until disarm.
                 engine.phase = 'LAND_HANDOFF'
                 engine.reason = '斜墙故障已交接，等待PX4上锁：' + engine.fault
         self.state = self.INCLINE_STATES[engine.phase]
@@ -212,12 +203,12 @@ class InclineAttachmentMixin(InclineApproachMixin):
         self.control_candidate_publisher.publish(
             self._build_control_candidate(status, self.maneuver_id, self.control_sequence))
 
+    # 斜面状态：整理动作阶段、故障和关键控制数据
     def _incline_status(self, now, f, ready):
         engine = self.incline
         status = W()
         status.header.stamp = now
         status.state = self.state
-        # Retain transport state names for the existing console/manager gates.
         status.state_name = self.STATE_NAMES[self.state]
         status.incline_active = True
         status.incline_ready = (engine.phase != 'ABORT_DONE' and not engine.error
@@ -243,8 +234,6 @@ class InclineAttachmentMixin(InclineApproachMixin):
         status.detach_ready = engine.phase == 'HOLD' and f.pose_valid and f.control_valid and f.output_valid
         status.fault_detected = bool(engine.fault)
         status.abort_land_requested = engine.phase == 'LAND'
-        # Select the same independent FCU/RC/fusion handover gate as captured
-        # wall recovery, rather than the legacy task-height/speed gate.
         status.recover_attitude_locked = engine.phase in ('RECOVER', 'EXIT')
         status.recover_stable = engine.recover_stable
         status.detach_final_pitch_deg = math.degrees(euler_from_quaternion(f.q)[1]) if f.pose_valid else math.nan
@@ -275,7 +264,6 @@ class InclineAttachmentMixin(InclineApproachMixin):
         q, thrust = engine.q, engine.thrust
         self.horizontal_velocity_active = False
         if engine.phase == 'APPROACH':
-            # Copied wall behavior with incline-owned parameters and history.
             q, thrust = self._incline_approach_control(now, f)
             engine.q, engine.thrust = q, thrust
             status.vertical_control_active = True
@@ -303,8 +291,6 @@ class InclineAttachmentMixin(InclineApproachMixin):
             old_speed = self.horizontal_approach_speed
             try:
                 self.horizontal_approach_speed = self.incline_settings.horizontal_approach_speed_mps
-                # RECOVER/EXIT only occur after actual and target return are
-                # near level. No horizontal correction during contact/return.
                 q = self._horizontal_attitude(now, q)
             finally:
                 self.horizontal_approach_speed = old_speed

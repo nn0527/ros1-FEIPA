@@ -1,16 +1,13 @@
-"""Quaternion math used by the attachment decisions.
-
-Quaternions are represented as ``(x, y, z, w)`` tuples so this module can be
-tested without importing ROS message packages.
-"""
+# 数值限幅：把输入限制到指定区间
 
 import math
 
+# 数值限幅：把输入限制到指定区间
 def clamp(value, lower, upper):
-    # Keep geometry (and source-timed range replay) independent of rospy.
     return max(lower, min(upper, value))
 
 
+# 四元数相乘：把两个空间旋转合成一个
 def quaternion_multiply(a, b):
     ax, ay, az, aw = a
     bx, by, bz, bw = b
@@ -22,6 +19,7 @@ def quaternion_multiply(a, b):
     )
 
 
+# 四元数归一化：把有效四元数调整为单位长度
 def quaternion_normalize(quaternion):
     norm = math.sqrt(sum(value * value for value in quaternion))
     if norm < 1.0e-9:
@@ -29,13 +27,14 @@ def quaternion_normalize(quaternion):
     return tuple(value / norm for value in quaternion)
 
 
+# 四元数共轭：取得表示反向旋转的分量组合
 def quaternion_conjugate(quaternion):
     x, y, z, w = quaternion
     return (-x, -y, -z, w)
 
 
+# 姿态夹角：计算两个姿态之间的最小旋转角
 def quaternion_angle(a, b):
-    """Smallest full attitude difference in radians."""
 
     a = quaternion_normalize(a)
     b = quaternion_normalize(b)
@@ -43,13 +42,8 @@ def quaternion_angle(a, b):
     return 2.0 * math.acos(clamp(dot, 0.0, 1.0))
 
 
+# 机体轴跟随：保留参考轴方向并跟随绕轴转动
 def follow_rotation_about_body_z(reference, measured):
-    """Hold the reference thrust axis while following rotation about it.
-
-    Both quaternions rotate body FRD into the local frame. Body Z is the
-    opposite of multicopter thrust, so a Z twist leaves wall pressure aligned.
-    Returns None for the singular case of a half turn about a transverse axis.
-    """
 
     reference = quaternion_normalize(reference)
     measured = quaternion_normalize(measured)
@@ -61,6 +55,7 @@ def follow_rotation_about_body_z(reference, measured):
     return quaternion_normalize(quaternion_multiply(reference, twist))
 
 
+# 姿态插值：在两个姿态间计算中间朝向
 def quaternion_slerp(q0, q1, amount):
     q0 = quaternion_normalize(q0)
     q1 = quaternion_normalize(q1)
@@ -81,6 +76,7 @@ def quaternion_slerp(q0, q1, amount):
     return tuple(scale0 * a + scale1 * b for a, b in zip(q0, q1))
 
 
+# 欧拉角转换：从四元数取得横滚、俯仰和航向
 def euler_from_quaternion(quaternion):
     x, y, z, w = quaternion
     roll = math.atan2(
@@ -93,23 +89,24 @@ def euler_from_quaternion(quaternion):
     return roll, pitch, yaw
 
 
+# 参考姿态：根据航向和俯仰生成悬停与倾斜姿态
 def hover_and_pitched_quaternions(yaw, pitch):
     q_hover = (0.0, 0.0, math.sin(yaw * 0.5), math.cos(yaw * 0.5))
     q_pitch = (0.0, math.sin(pitch * 0.5), 0.0, math.cos(pitch * 0.5))
     return q_hover, quaternion_normalize(quaternion_multiply(q_hover, q_pitch))
 
 
+# 平滑插值：让动作在开始和结束时变化更缓
 def smoothstep5(value):
     value = clamp(value, 0.0, 1.0)
     return value ** 3 * (10.0 - 15.0 * value + 6.0 * value * value)
 
 
+# 向量旋转：用四元数把向量转到目标方向
 def rotate_vector(quaternion, vector):
-    """Rotate a vector by a child-to-parent orientation quaternion."""
 
     x, y, z, w = quaternion_normalize(quaternion)
     vx, vy, vz = vector
-    # Equivalent to q * [v, 0] * conjugate(q), expanded to avoid allocations.
     tx = 2.0 * (y * vz - z * vy)
     ty = 2.0 * (z * vx - x * vz)
     tz = 2.0 * (x * vy - y * vx)

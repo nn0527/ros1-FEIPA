@@ -1,53 +1,56 @@
-"""Serial parameter work, deliberately outside the policy/callback lock."""
+# 操作取消异常：表示排队的飞控参数操作已取消
 import copy
 import queue
 import threading
 import time
 
 
+# 操作取消异常：表示排队的飞控参数操作已取消
 class OperationCancelled(RuntimeError):
-    """The live policy revoked a queued operation before any FCU write."""
+    '操作取消异常：表示排队的飞控参数操作已取消'
 
 
+# 内存恢复记录：保存运行期间待恢复的融合参数信息
 class MemoryRestoreJournal:
-    """Keep the current cycle's originals and intent in memory only.
-
-    A new node starts empty: no filesystem reads, writes or crash recovery.
-    """
+    # 内存记录设置：初始化空记录
     def __init__(self):
         self.data = None
 
+    # 读取内存记录：返回当前待恢复的数据
     def load(self):
         return copy.deepcopy(self.data)
 
+    # 保存内存记录：记下新的恢复数据
     def save(self, data):
         self.data = copy.deepcopy(data)
 
+    # 清空内存记录：移除已不需要的恢复信息
     def clear(self):
         self.data = None
 
 
+# 分阶段恢复记录：按操作阶段保存恢复状态
 class StagedRestoreJournal:
-    """Policy-owned memory image. The worker persists it BEFORE every write.
-
-    An acknowledged write may leave an older pending record on disk until the
-    next write/verified clear. This is conservative on restart: originals and
-    the possible outstanding write survive, including the quarantine barrier.
-    """
+    # 阶段记录设置：准备分阶段保存使用的记录对象
     def __init__(self, durable):
-        self.data = durable.load()  # startup only, before subscribing to inputs
+        self.data = durable.load()
 
+    # 读取阶段记录：取得最新保存的数据
     def load(self):
         return copy.deepcopy(self.data)
 
+    # 保存阶段记录：更新当前操作相关的恢复信息
     def save(self, data):
         self.data = copy.deepcopy(data)
 
+    # 清除阶段记录：清理待恢复信息
     def clear(self):
-        self.data = None  # real clear must already have succeeded in the worker
+        self.data = None
 
 
+# 参数工作线程：把参数操作排队并逐个执行
 class SerialParameterWorker:
+    # 工作线程设置：初始化队列、执行回调和线程状态
     def __init__(self, execute, ros_clock, monotonic_clock=time.monotonic,
                  journal=None, authorize=None):
         self.execute, self.ros_clock, self.monotonic_clock = execute, ros_clock, monotonic_clock
@@ -57,12 +60,15 @@ class SerialParameterWorker:
         self.thread = threading.Thread(target=self._run, name='wall-fusion-parameters', daemon=True)
         self.thread.start()
 
+    # 提交参数操作：把新的读写任务放入队列
     def submit(self, operation, record=None, originals=None):
         self.requests.put_nowait((operation, copy.deepcopy(record), copy.deepcopy(originals)))
 
+    # 记录操作阶段：转交当前执行进度
     def _stage(self, operation, stage):
         self.progress.put((operation, stage, self.ros_clock(), self.monotonic_clock()))
 
+    # 后台循环：取出任务执行并反馈结果
     def _run(self):
         while True:
             task = self.requests.get()
@@ -109,8 +115,9 @@ class SerialParameterWorker:
             self.diagnostics.put(timing)
             self.results.put(result)
 
+    # 停止线程：结束接收任务并等待线程收尾
     def close(self):
         try:
             self.requests.put_nowait(None)
         except queue.Full:
-            pass  # durable intent survives a process exit during an operation
+            pass

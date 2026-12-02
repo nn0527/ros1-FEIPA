@@ -1,4 +1,4 @@
-"""Continuous height support from accepted departure through handover."""
+# 离墙反馈数据模块：提供本文件中的适配方法。
 import math
 import json
 from contextlib import nullcontext
@@ -17,6 +17,7 @@ from px4_wall_ceiling_control.msg import AttachmentControlCandidate as C
 from px4_wall_ceiling_control.msg import WallPerchStatus as W
 
 
+# 离墙反馈数据：封装离墙高度与姿态控制用的采样
 @dataclass(frozen=True)
 class DepartureFeedback:
     height: float
@@ -25,21 +26,25 @@ class DepartureFeedback:
     source: float
     received: float
 
+    # 竖直推力比例：计算机身推力沿竖直方向的分量比例
     @property
     def vertical_fraction(self):
         return rotate_vector(self.quaternion, (0., 0., 1.))[2]
 
+    # 机身倾角：由姿态算出当前倾斜角度
     @property
     def tilt_deg(self):
         return math.degrees(math.acos(max(-1., min(1., self.vertical_fraction))))
 
 
+# 离墙竖直适配：管理离墙高度反馈、支撑和测距交接
 class WallDetachVerticalMixin:
+    # 测距计算时间：取得当前控制周期使用的时间
     def _range_feedback_now(self):
-        """Share the timer's time; callbacks take a new time outside that cycle."""
         cycle_at = getattr(self, 'detach_range_cycle_at', None)
         return rospy.Time.now() if cycle_at is None else cycle_at
 
+    # 竖直控制初始化：读取离墙高度相关参数
     def _init_detach_vertical(self):
         self.detach_vertical_controller = DepartureHeightController(
             height_kp=float(rospy.get_param('~detach_height_kp', .30)),
@@ -61,8 +66,6 @@ class WallDetachVerticalMixin:
             for key, value in limits.items()})
         self._reset_detach_vertical()
         self.detach_range_enabled = bool(rospy.get_param('~detach_range_height_enabled', False))
-        # Parameter RPCs belong to startup, never to the timed control path.
-        # The immutable configuration is shared by every departure until restart.
         self.detach_range_config = self._load_range_config()
         c = self.detach_vertical_controller
         rospy.loginfo('wall range gains: velocity_kp=%.3f legacy_velocity_kp=%.3f height_kp=%.3f '
@@ -75,17 +78,16 @@ class WallDetachVerticalMixin:
         self.departure_trace_key = None
         self.detach_range_episode = 0
         self._reset_range_task()
-        # Vertical range capture must never depend on horizontal flow readiness.
         rospy.Subscriber('/mavros/px4flow/raw/optical_flow_rad', OpticalFlowRad,
                          self._on_detach_range, queue_size=100)
         self.manager_handover_snapshot = None
         rospy.Subscriber('/wall_perch/handover_readiness', String,
                          self._on_range_handover_readiness, queue_size=10)
-        # Optical-flow mode already subscribes to the same estimator callback.
         if not getattr(self, 'horizontal_velocity_enabled', False):
             rospy.Subscriber('/mavros/estimator_status', EstimatorStatus,
                              self._on_horizontal_estimator, queue_size=10)
 
+    # 竖直状态重置：清理本轮离墙的控制记录
     def _reset_detach_vertical(self):
         controller = getattr(self, 'detach_vertical_controller', None)
         if controller is not None:
@@ -110,8 +112,8 @@ class WallDetachVerticalMixin:
         self.detach_feedback_valid = False
         self.detach_height_reanchor_note = ''
 
+    # 离墙反馈快照：收集当前高度、速度和姿态等数据
     def _snapshot_departure_feedback(self):
-        """Caller holds the decision node's feedback lock for the whole cycle."""
         feedback, q = self._height_feedback(), self._current_quaternion()
         if feedback is None or q is None:
             return None
@@ -120,6 +122,7 @@ class WallDetachVerticalMixin:
         return DepartureFeedback(feedback[0], feedback[1], tuple(q), stamp,
                                  receipt.to_sec() if receipt is not None else stamp)
 
+    # 高度控制就绪：判断本轮高度反馈能否用于闭环
     def _detach_height_loop_ready(self):
         if self._range_task_active():
             s = self.detach_range.read_snapshot(self._range_feedback_now().to_sec())
@@ -127,21 +130,20 @@ class WallDetachVerticalMixin:
         continuation = getattr(self, 'detach_height_continuation', None)
         return not getattr(self, 'detach_vertical_active', False) or continuation is None or continuation.ready
 
+    # 高度异常恢复：按故障状态维持或恢复高度支撑
     def _fault_height_recovery(self):
         return (getattr(self, 'state', None) == W.STATE_ABORT or
                 (getattr(self, 'state', None) == W.STATE_EXIT and
                  getattr(self, 'fault_recovery_completed', False)))
 
+    # 反馈准备：更新离墙阶段要使用的竖直数据
     def _prepare_detach_vertical_feedback(self, now):
-        """Detect discontinuities before state transitions, once per tick."""
         if not getattr(self, 'detach_vertical_active', False):
             return
         if self._range_task_active():
             self._prepare_range_feedback(now)
             if self.detach_range.locked:
                 return
-            # Before range, only attitude and owned output are admissible.
-            # Do not snapshot local Z/vz or enter the old continuity/reanchor loop.
             self.detach_feedback_valid = self.recovery_support_valid = False
             self.detach_feedback_snapshot = self.detach_feedback_output = None
             flight = getattr(self, 'flight_state', None)
@@ -153,8 +155,6 @@ class WallDetachVerticalMixin:
             self.detach_feedback_output = self._detach_vertical_output(now, allow_recovery=True)
             self.detach_feedback_valid = self.detach_feedback_output is not None
             return
-        # Recheck live authority even on duplicate evaluations. The feedback
-        # lock keeps odometry fixed; repeated source samples add no evidence.
         self.detach_feedback_prepared_at = now
         self.detach_feedback_valid = self.recovery_support_valid = False
         self.detach_feedback_snapshot = None
@@ -187,7 +187,7 @@ class WallDetachVerticalMixin:
         self.detach_feedback_valid = True
         sample = self.detach_feedback_snapshot
         if self._fault_height_recovery():
-            return  # Preserve existing fault recovery; never call it normal completion.
+            return
         continuation.observe(now.to_sec(), sample.source, sample.height, sample.velocity, sample.tilt_deg)
         if continuation.failure:
             controller.clear_integral()
@@ -207,6 +207,7 @@ class WallDetachVerticalMixin:
         if not continuation.ready:
             controller.clear_integral()
 
+    # 反馈有效性：检查当前阶段所需的反馈是否可用
     def _detach_vertical_feedback_ok(self, now):
         if getattr(self, 'detach_range_enabled', False):
             estimate = getattr(self, 'horizontal_estimator', None)
@@ -227,6 +228,7 @@ class WallDetachVerticalMixin:
             return False
         return True
 
+    # 实际竖直输出：取符合条件的姿态与推力输出
     def _detach_vertical_output(self, now, allow_recovery=False):
         self.detach_vertical_output_degraded = False
         self.detach_vertical_output_reason = ''
@@ -234,6 +236,7 @@ class WallDetachVerticalMixin:
                 or not is_fresh_receipt(getattr(self, 'horizontal_output_owner_at', None), .30, now)):
             self.detach_vertical_reason = '等待新鲜侧吸输出权限'
             return None
+        # 输出数据检查：判断候选的实际输出能否作为反馈
         def valid(output, receipt, timeout):
             if (output is None or output.type_mask & (AttitudeTarget.IGNORE_THRUST | AttitudeTarget.IGNORE_ATTITUDE)
                     or not is_fresh_receipt(receipt, timeout, now)
@@ -246,9 +249,6 @@ class WallDetachVerticalMixin:
         output, receipt = getattr(self, 'horizontal_output', None), getattr(self, 'horizontal_output_at', None)
         if valid(output, receipt, .20):
             return output
-        # Entry remains strict. During an already accepted departure, bounded
-        # continuation breaks the candidate-invalid -> no-echo feedback cycle.
-        # Both fallback sources disable integration; neither is learned as hover.
         if allow_recovery:
             echo, echo_at = getattr(self, 'detach_fcu_target', None), getattr(self, 'detach_fcu_target_at', None)
             if valid(echo, echo_at, .35):
@@ -262,6 +262,7 @@ class WallDetachVerticalMixin:
         self.detach_vertical_reason = '等待可信实际输出，禁止猜测推力'
         return None
 
+    # 开始竖直控制：建立本轮高度和推力参考
     def _begin_detach_vertical(self, now, output):
         self._reset_detach_vertical()
         range_config = self._range_config() if getattr(self, 'detach_range_enabled', False) else None
@@ -325,9 +326,8 @@ class WallDetachVerticalMixin:
             self.detach_range_last_flight_source = None
         return True
 
+    # 离墙竖直推力：根据高度与升降速度计算所需推力
     def _detach_vertical_thrust(self, now, dt):
-        # dt is also used by the attitude trajectory. The controller additionally
-        # enforces elapsed time and source-sample bounds; duplicate evaluation is idempotent.
         if not getattr(self, 'detach_vertical_active', False):
             return math.nan
         self._prepare_detach_vertical_feedback(now)
@@ -361,9 +361,6 @@ class WallDetachVerticalMixin:
             self.detach_vertical_reason = self.detach_vertical_fault
             if not self._fault_height_recovery():
                 return math.nan
-            # A new coordinate frame invalidates the original height target.
-            # Only fault recovery may adopt the current height, after two
-            # consistent source frames, with the integral discarded.
             fault_sample = self.detach_vertical_fault_feedback
             if fault_sample is None:
                 self.detach_vertical_fault_feedback = (source, height, speed)
@@ -435,6 +432,7 @@ class WallDetachVerticalMixin:
             self.detach_vertical_reason += '；reference_tracking=True'
         return thrust
 
+    # 竖直状态填充：写入高度控制和支撑诊断
     def _fill_detach_vertical_status(self, status):
         active = getattr(self, 'detach_vertical_active', False)
         controller = getattr(self, 'detach_vertical_controller', None)
@@ -466,9 +464,11 @@ class WallDetachVerticalMixin:
                 status.detach_height_error_m = math.nan
         self._fill_range_status(status)
 
+    # 测距配置：取得当前离墙测距参数
     def _range_config(self):
         return self.detach_range_config
 
+    # 配置加载：读取并整理测距控制参数
     def _load_range_config(self):
         default = RangeHeightConfig()
         values = {f.name: rospy.get_param('~detach_range_'+f.name, getattr(default, f.name))
@@ -477,37 +477,28 @@ class WallDetachVerticalMixin:
             values[key] = tuple(values[key])
         return RangeHeightConfig(**values)
 
+    # 快速速度重置：清理测距速度控制的历史
     def _reset_range_control_velocity(self):
-        # Private to post-sync range support; never reinitialize the shared
-        # observer, captured height reference, or collective controller.
         self.detach_fast_ready_since = None
         self.detach_fast_invalid_since = None
         self.detach_fast_velocity_fault = False
         self.detach_fast_log_key = None
 
+    # 快速速度控制：判断是否已进入使用快速速度反馈的阶段
     def _range_fast_control_active(self):
-        # A task fault changes completion eligibility, not the velocity needed
-        # to damp its existing height support. In particular a rotation timeout
-        # may reach ABORT before the first range locks. Manual targets and fault
-        # EXIT must not silently select the delayed regression velocity either.
-        # Authority, feedback loss and the latched fast fault are checked by
-        # the existing output path; this predicate grants no output permission.
         return bool(self._range_locked() and self.detach_range_synced
                     and self.state in (W.STATE_DETACH_ROTATE, W.STATE_RECOVER,
                                        W.STATE_ABORT, W.STATE_EXIT))
 
+    # 快速速度有效性：检查测得的升降速度是否可用
     def _range_fast_velocity_valid(self, snapshot, now):
         c = self.detach_range.config
         return bool(snapshot.valid and snapshot.fast_velocity_valid
                     and math.isfinite(snapshot.fast_velocity)
                     and -c.future_tolerance_s <= snapshot.fast_velocity_age <= c.timeout_s)
 
+    # 测距控制速度：取得本轮控制所用的竖直速度
     def _range_control_velocity(self, snapshot, now):
-        """One velocity selection for both thrust feedback and descent safety.
-
-        Missing fast feedback selects height P only. It never substitutes
-        fused local velocity or a fictitious zero velocity.
-        """
         if self._range_fast_control_active():
             valid = self._range_fast_velocity_valid(snapshot, now)
             return (snapshot.fast_velocity if valid else math.nan), valid
@@ -515,6 +506,7 @@ class WallDetachVerticalMixin:
                      and math.isfinite(snapshot.velocity))
         return (snapshot.velocity if valid else math.nan), valid
 
+    # 测距速度原因：说明当前采用或拒绝速度反馈的原因
     def _range_control_velocity_reason(self, mode, snapshot, now, weight=0.):
         elapsed = (0. if self.detach_fast_invalid_since is None else
                    max(0., now.to_sec()-self.detach_fast_invalid_since))
@@ -522,15 +514,14 @@ class WallDetachVerticalMixin:
         detail = ('control_velocity=%s v=%.3f m/s age=%.3f s blend=%.2f invalid=%.3f s; %s' %
                   (mode, value, snapshot.fast_velocity_age, weight, elapsed,
                    snapshot.fast_velocity_reason))
-        # New source frames, not 50 Hz timer ticks, add diagnostic records.
         key = (mode, snapshot.fast_velocity_source)
         if key != self.detach_fast_log_key:
             rospy.loginfo('wall range control: %s', detail)
             self.detach_fast_log_key = key
         return detail
 
+    # 速度准备：更新本轮测距速度及有效性
     def _prepare_range_control_velocity(self, now, snapshot):
-        """Observe availability; missing velocity never latches a task fault."""
         if not self._range_fast_control_active():
             return
         if self._range_fast_velocity_valid(snapshot, now.to_sec()):
@@ -542,6 +533,7 @@ class WallDetachVerticalMixin:
             if self.detach_fast_invalid_since is None:
                 self.detach_fast_invalid_since = now.to_sec()
 
+    # 测距任务重置：清理测距离墙状态和记录
     def _reset_range_task(self):
         self.recover_attitude_locked = self.recover_stable = self.abort_land_requested = False
         self.recover_entry_attitude = (0., 0., 0., 1.)
@@ -561,8 +553,8 @@ class WallDetachVerticalMixin:
         self.detach_range_failure_cause = ''
         self.detach_level_stable_at = None
 
+    # 离墙过程记录：发布用于复盘各阶段的诊断数据
     def _publish_departure_trace(self, now, status):
-        """10 Hz source-labelled evidence; actual output may precede this cycle."""
         if not getattr(self, 'detach_range_enabled', False):
             return
         if not (getattr(self, 'detach_requested', False) or self._range_task_active()):
@@ -583,6 +575,7 @@ class WallDetachVerticalMixin:
         if last is not None and 0 <= seconds-last < .1-1.e-9 and key == self.departure_trace_key:
             return
         self.departure_trace_at, self.departure_trace_key = seconds, key
+        # 倾角记录：取得诊断所需的姿态倾角
         def tilt(q):
             return math.degrees(math.acos(max(-1., min(1., rotate_vector(q, (0., 0., 1.))[2]))))
         measured = self._current_quaternion()
@@ -643,6 +636,7 @@ class WallDetachVerticalMixin:
             slew_limited=c.slew_limited if c.active else False,
             saturated=c.saturated if c.active else False,
             reason=status.reason, range_reason=snapshot.reason)
+        # 记录数值清理：把无法写入记录的数值转换成可保存的值
         def clean(value):
             if isinstance(value, float) and not math.isfinite(value):
                 return None
@@ -654,11 +648,13 @@ class WallDetachVerticalMixin:
 
 
 
+    # 测距任务状态：判断测距离墙是否正在进行
     def _range_task_active(self):
         return bool(getattr(self, 'detach_range_enabled', False)
                     and getattr(self, 'detach_vertical_active', False)
                     and hasattr(self, 'detach_range') and self.detach_range.started is not None)
 
+    # 交回条件反馈：接收模式管理器的交回就绪信息
     def _on_range_handover_readiness(self, message):
         try:
             value = json.loads(message.data)
@@ -676,9 +672,11 @@ class WallDetachVerticalMixin:
         except (ValueError, KeyError, TypeError, AttributeError):
             return
 
+    # 测距锁定状态：判断当前是否已锁定测距控制参考
     def _range_locked(self):
         return self._range_task_active() and self.detach_range.locked
 
+    # 离墙测距消息：接收一条用于离墙的距离数据
     def _on_detach_range(self, message):
         with getattr(self, 'feedback_lock', nullcontext()):
             if not self._range_task_active():
@@ -687,6 +685,7 @@ class WallDetachVerticalMixin:
             self.detach_range.observe_range(message.header.stamp.to_sec(), now.to_sec(), message.distance)
             self._sync_range_lock(now)
 
+    # 测距姿态更新：给高度估计加入姿态反馈
     def _observe_range_pose(self, message, now):
         tracker = getattr(self, 'detach_range', None)
         if tracker is None:
@@ -695,37 +694,35 @@ class WallDetachVerticalMixin:
         tracker.observe_pose(message.header.stamp.to_sec(), now.to_sec(), (q.x, q.y, q.z, q.w))
         self._sync_range_lock(now)
 
+    # 测距锁定同步：同步参考锁定及其变化
     def _sync_range_lock(self, now):
         if not self._range_locked() or self.detach_range_synced:
             return
         c, r = self.detach_vertical_controller, self.detach_range
-        # Seed only from a fresh, owned, source-valid final publication. Longer
-        # pose waits make a cached numeric thrust alone insufficient evidence.
         output = self._detach_vertical_output(now, allow_recovery=False)
         if output is None:
             self.detach_range_block_reason = '测距目标已锁定；等待新鲜实际输出同步'
             return
         actual = float(output.thrust)
         c.begin(r.target, c.base, actual, now.to_sec())
-        c.target_speed = math.nan  # First range has no measured velocity yet.
+        c.target_speed = math.nan
         self.detach_altitude_m = self.recovery_altitude_m = r.target
         self.vertical_reference_source = 'range_first_qualified_message'
         self.detach_range_synced = True
         self._reset_range_control_velocity()
         self.detach_fast_invalid_since = now.to_sec()
         self.detach_task_phase = 'FAULT' if self.detach_range_faulted else 'RANGE_HEIGHT_CONTROL'
-        # Old Z continuity/reanchors have no authority after this atomic switch.
         self.detach_height_continuation.reset()
         self.detach_feedback_valid = self.recovery_support_valid = False
         rospy.loginfo('wall range: episode=%s target=%.6f raw=%.6f source=%.9f receipt=%.9f tilt=%.3f pose_dt=%.6f',
                       r.episode, r.target, r.raw_distance, r.lock_source, r.lock_received,
                       r.sample_tilt_deg, r.pose_match_dt_s)
 
+    # 测距反馈准备：为当前离墙控制周期整理测量结果
     def _prepare_range_feedback(self, now):
         r = self.detach_range
         seconds = now.to_sec()
         clock_reversed = r.last_tick is not None and seconds < r.last_tick
-        # Advance once at the cycle boundary. Queries below must stay read-only.
         r.process(seconds)
         s = r.read_snapshot(seconds)
         self._sync_range_lock(now)
@@ -751,10 +748,12 @@ class WallDetachVerticalMixin:
             self.detach_range_block_reason = failure
         self._prepare_range_control_velocity(now, s)
 
+    # 测距高度：取得本轮可信的高度反馈
     def _range_height_feedback(self):
         s = self.detach_range.read_snapshot(self._range_feedback_now().to_sec())
         return (s.height, s.velocity) if s.valid else None
 
+    # 高度稳定：检查离墙高度和速度是否已稳定
     def _range_height_settled(self, now):
         s, c = self.detach_range.read_snapshot(now.to_sec()), self.detach_range.config
         return bool(s.valid and s.velocity_valid and abs(s.target-s.height) <= c.height_tolerance_m
@@ -763,8 +762,8 @@ class WallDetachVerticalMixin:
                          or (self._range_fast_velocity_valid(s, now.to_sec())
                              and abs(s.fast_velocity) <= c.speed_tolerance_mps)))
 
+    # 测距保持推力：根据当前测距反馈计算保持高度的推力
     def _range_hold_thrust(self, now, actual):
-        """Hold fresh output with a slew-bounded hover floor, without velocity."""
         c = self.detach_vertical_controller
         seconds = now.to_sec()
         fraction = rotate_vector(self._current_quaternion(), (0., 0., 1.))[2]
@@ -787,6 +786,7 @@ class WallDetachVerticalMixin:
         self.recovery_thrust_limit = c.max_thrust
         return c.value
 
+    # 测距竖直推力：输出测距阶段所需的竖直控制量
     def _range_vertical_thrust(self, now):
         self.recovery_support_valid = False
         c, r = self.detach_vertical_controller, self.detach_range
@@ -804,12 +804,9 @@ class WallDetachVerticalMixin:
         if not s.valid:
             c.clear_integral()
             self.detach_vertical_reason = s.reason+'；目标保留，禁止旧Z回退'
-            # No stale error drive; the same hover floor applies to short loss.
             if r.invalid_since is None or now.to_sec()-r.invalid_since >= r.config.loss_support_s:
                 return math.nan
             return self._range_hold_thrust(now, float(output.thrust))
-        # Capture a previously unavailable RECOVER-entry height BEFORE the
-        # first valid range thrust calculation, not after sending an old target.
         if getattr(self, '_locked_recovery', lambda: False)():
             self._capture_simple_recovery_height(now)
         velocity, velocity_valid = self._range_control_velocity(s, now.to_sec())
@@ -832,8 +829,8 @@ class WallDetachVerticalMixin:
         self.detach_vertical_reason = c.reason+('；受限输出' if c.saturated else '')
         return thrust
 
+    # 稳定交回检查：判断测距离墙是否符合稳定条件
     def _range_stability_ready(self, now):
-        """All gates run continuously; duplicate timer ticks add no samples."""
         if getattr(self, '_locked_recovery', lambda: False)():
             return self._simple_recovery_stability(now)
         s, c = self.detach_range.read_snapshot(now.to_sec()), self.detach_range.config
@@ -874,10 +871,10 @@ class WallDetachVerticalMixin:
         self.detach_range_block_reason = '具备交回资格，等待POSCTL确认' if ready else '等待全部条件连续稳定及足够新测距'
         return ready
 
+    # 飞控交回检查：判断飞控反馈是否允许完成交回
     def _range_px4_ready(self, now):
         e = getattr(self, 'horizontal_estimator', None)
         snapshot = getattr(self, 'manager_handover_snapshot', None)
-        # Manager publishes only independent PX4/RC readiness, not task stability.
         return bool(e is not None and is_fresh_receipt(getattr(self, 'horizontal_estimator_at', None), 1., now)
             and e.attitude_status_flag and e.velocity_vert_status_flag and e.pos_vert_abs_status_flag
             and e.velocity_horiz_status_flag and (e.pos_horiz_rel_status_flag or e.pos_horiz_abs_status_flag)
@@ -888,6 +885,7 @@ class WallDetachVerticalMixin:
             and 0 <= now.to_sec()-snapshot[0]['source_time'] <= .5
             and is_fresh_receipt(snapshot[1], .5, now))
 
+    # 测距状态填充：写入高度、速度、就绪和故障信息
     def _fill_range_status(self, status):
         r = getattr(self, 'detach_range', None)
         if r is None:

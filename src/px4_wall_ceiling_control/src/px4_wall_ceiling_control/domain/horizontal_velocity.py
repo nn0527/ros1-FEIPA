@@ -1,10 +1,12 @@
-"""Bounded horizontal velocity feedback in ENU; no direct motor control."""
+# 水平速度控制：根据速度误差生成有限的姿态修正
 import math
 
 from px4_wall_ceiling_control.domain.recovery_attitude_limits import attitude_from_axis_yaw
 
 
+# 水平速度控制：根据速度误差生成有限的姿态修正
 class HorizontalVelocityController:
+    # 控制设置：保存速度控制参数和积分状态
     def __init__(self, kp=1.5, max_acceleration=.30, target_acceleration=.10,
                  ki=.30, integral_limit=.20):
         for value in (kp, max_acceleration, target_acceleration, ki, integral_limit):
@@ -16,22 +18,26 @@ class HorizontalVelocityController:
         self.ki, self.integral_limit = ki, integral_limit
         self.reset()
 
+    # 控制重置：清理速度目标与历史状态
     def reset(self):
         self.target = (0., 0.)
         self.acceleration = (0., 0.)
         self.clear_integral()
 
+    # 积分清理：清除已累积的速度修正
     def clear_integral(self):
         self.integral = (0., 0.)
         self.integral_active = False
         self.saturated = False
 
+    # 水平限幅：限制向量的大小
     @staticmethod
     def _bounded(vector, limit):
         norm = math.hypot(*vector)
         scale = min(1., limit/norm) if norm else 1.
         return tuple(value*scale for value in vector)
 
+    # 目标姿态：把速度修正转换到目标姿态
     def attitude(self, desired_velocity, measured_velocity, yaw, dt, equilibrium_axis=(0.,0.,1.),
                  integrate=False, integral_dt=0., max_tilt=None, applied_axis=None):
         values = (*desired_velocity, *measured_velocity, *equilibrium_axis, yaw, dt)
@@ -62,8 +68,6 @@ class HorizontalVelocityController:
             delta = tuple(a-b for a,b in zip(bounded,self.integral))
             old = tuple(p+i for p,i in zip(proportional,self.integral))
             new = tuple(p+i for p,i in zip(proportional,bounded))
-            # Reject outward motion at either disk boundary; inward release is
-            # allowed even while the proportional term keeps output saturated.
             constraints = [(old,new,self.max_acceleration)]
             if max_tilt is not None:
                 constraints.append((tuple(b+a for b,a in zip(baseline,old)),
@@ -72,8 +76,6 @@ class HorizontalVelocityController:
             blocked = any(math.hypot(*n) > limit and math.hypot(*n) > math.hypot(*o)+1e-12
                           for o,n,limit in constraints)
             blocked |= applied_saturated and sum(a*d for a,d in zip(applied_axis[:2],delta)) > 1e-12
-            # A sign reversal may saturate P in the opposite direction. Still
-            # release stored compensation instead of trapping the old bias.
             if math.hypot(*bounded) < math.hypot(*self.integral)-1e-12:
                 blocked = False
             self.saturated |= blocked
@@ -88,7 +90,6 @@ class HorizontalVelocityController:
             limit = 9.80665*math.tan(max_tilt)
             self.saturated |= math.hypot(*horizontal) >= limit-1e-12
             horizontal = self._bounded(horizontal,limit)
-        # Callers use separate controller instances for approach and recovery history.
         axis = (*horizontal,9.80665)
         norm = math.sqrt(sum(value*value for value in axis))
         return attitude_from_axis_yaw(tuple(value/norm for value in axis),yaw)

@@ -1,4 +1,4 @@
-"""Incline-owned approach output, copied from the side-wall output behavior."""
+# 斜面输出适配模块：提供本文件中的适配方法。
 import math
 import rospy
 from geometry_msgs.msg import Quaternion, Vector3Stamped
@@ -9,7 +9,9 @@ from px4_wall_ceiling_control.msg import AttachmentControlCandidate as C, WallPe
 from px4_wall_ceiling_control.freshness import is_fresh_receipt
 
 
+# 斜面输出适配：在发送前处理独立的遥控修正和姿态限幅
 class InclineApproachOutput:
+    # 输出设置：取得斜面接近阶段的输出参数
     def _incline_approach_output_settings(self):
         if not hasattr(self, 'incline_approach_output_params'):
             defaults = dict(rc_assist_enabled=True, rc_roll_deg=10., rc_yaw_deg=15.,
@@ -26,6 +28,7 @@ class InclineApproachOutput:
             self.incline_approach_output_params = p
         return self.incline_approach_output_params
 
+    # 遥控修正：把允许的摇杆修正叠加到接近姿态
     def _incline_approach_assisted_attitude(self, now, quaternion):
         p = self._incline_approach_output_settings()
         if not p['rc_assist_enabled'] or not getattr(self, 'rc_assist_enabled', False):
@@ -59,6 +62,7 @@ class InclineApproachOutput:
         self.rc_age_publisher.publish(Float32(data=(now-self.rc_at).to_sec()*1000 if ready else -1.))
         return Quaternion(*q)
 
+    # 最终姿态限制：约束斜面接近时的目标倾角和变化速度
     def _limit_incline_approach_target(self, now, target, source, candidate=None):
         p = self._incline_approach_output_settings()
         status = getattr(self, 'wall_status', None)

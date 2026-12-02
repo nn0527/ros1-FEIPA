@@ -1,12 +1,8 @@
-"""Sample-based duration confirmation shared by both decision machines."""
+# 稳定计时开始：记录条件首次满足的时间
 
 
+# 稳定计时开始：记录条件首次满足的时间
 def record_hold_sample(condition, now, since):
-    """Return the first and latest matching sample timestamps.
-
-    A hold can only be confirmed after at least two distinct sensor samples;
-    timer callbacks alone cannot turn one old sample into a confirmation.
-    """
 
     if not condition:
         return None, None
@@ -15,6 +11,7 @@ def record_hold_sample(condition, now, since):
     return since, now
 
 
+# 连续样本判定：检查新鲜数据是否覆盖要求的稳定时段
 def held_samples(fresh, since, last_sample_at, duration_s):
     return bool(
         fresh

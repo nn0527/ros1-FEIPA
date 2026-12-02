@@ -1,10 +1,4 @@
-"""Side-wall EKF parameter transactions; no ROS imports or control-loop work.
-
-Acknowledged parameters are deliberately not called "fused".  This policy only
-reports permission for consumers to start their own fresh-data confirmation.
-All service calls are represented by one outstanding Operation.  A timeout does
-not release that slot: a late disable must complete before a restore is sent.
-"""
+# 总倾角：用姿态四元数计算机身相对竖直方向的偏差
 import json
 import math
 import os
@@ -18,28 +12,28 @@ PARAMETERS = (FLOW, RANGE)
 RECOVERY_STATES = ("DETACH_ROTATE", "RECOVER", "ABORT")
 
 
+# 总倾角：用姿态四元数计算机身相对竖直方向的偏差
 def total_tilt_deg(quaternion):
-    """Angle of body +Z from world +Z, quaternion in x,y,z,w order."""
     values = tuple(float(v) for v in quaternion)
     if len(values) != 4 or not all(math.isfinite(v) for v in values):
         raise ValueError("attitude quaternion is not finite")
     norm2 = sum(v * v for v in values)
-    # MAVROS orientation is a unit quaternion.  Do not normalize corrupt data
-    # into an apparently usable orientation; tolerate ordinary floating error.
     if not 0.98 ** 2 <= norm2 <= 1.02 ** 2:
         raise ValueError("attitude quaternion is not normalized")
     x, y, _, _ = (v / math.sqrt(norm2) for v in values)
     return math.degrees(math.acos(max(-1.0, min(1.0, 1.0 - 2.0 * (x*x + y*y)))))
 
 
+# 时效采样：同时跟踪消息产生、接收和本地计时
 class FreshSample:
-    """Check both source and receipt clocks without rebasing on replay."""
+    # 采样设置：保存超时和未来时间容差
     def __init__(self, timeout, future_tolerance=0.1):
         self.timeout = timeout
         self.future_tolerance = future_tolerance
         self.source = self.receipt = self.monotonic = None
         self.valid = False
 
+    # 样本更新：核对新时间并在有效时保存它
     def observe(self, source, receipt, monotonic):
         if (not all(math.isfinite(v) for v in (source, receipt, monotonic))
                 or source <= 0 or (self.source is not None and source <= self.source)
@@ -52,6 +46,7 @@ class FreshSample:
         self.valid = True
         return True
 
+    # 样本时效：判断最近一次有效反馈是否仍可用
     def fresh(self, now, monotonic):
         return bool(self.valid and self.source is not None
                     and -self.future_tolerance - 1e-9 <= now-self.source <= self.timeout
@@ -59,12 +54,14 @@ class FreshSample:
                     and 0 <= monotonic-self.monotonic <= self.timeout)
 
 
+# 磁盘恢复记录：持久保存未恢复的飞控参数
 class RestoreJournal:
-    """A durable original-value record, written before any parameter mutation."""
+    # 记录设置：绑定存储位置与对应飞控身份
     def __init__(self, path, vehicle_id):
         self.path = os.path.abspath(os.path.expanduser(path))
         self.vehicle_id = vehicle_id
 
+    # 读取恢复记录：从磁盘加载并检查飞控身份和记录内容
     def load(self):
         try:
             with open(self.path, "r") as stream:
@@ -89,6 +86,7 @@ class RestoreJournal:
             raise ValueError("invalid pending parameter request in restore journal")
         return data
 
+    # 保存恢复记录：将待恢复信息写到磁盘
     def save(self, data):
         directory = os.path.dirname(self.path)
         os.makedirs(directory, mode=0o700, exist_ok=True)
@@ -105,6 +103,7 @@ class RestoreJournal:
             if os.path.exists(temporary):
                 os.unlink(temporary)
 
+    # 清除恢复记录：移除已完成恢复的记录
     def clear(self):
         try:
             os.unlink(self.path)
@@ -112,6 +111,7 @@ class RestoreJournal:
             return
         self._sync_directory(os.path.dirname(self.path))
 
+    # 目录同步：将记录文件变动同步到存储设备
     @staticmethod
     def _sync_directory(directory):
         fd = os.open(directory, os.O_RDONLY)
@@ -121,6 +121,7 @@ class RestoreJournal:
             os.close(fd)
 
 
+# 参数操作描述：保存一次飞控参数操作的类型和目标
 @dataclass(frozen=True)
 class Operation:
     token: int
@@ -132,13 +133,9 @@ class Operation:
     value: int = -1
 
 
+# 融合切换策略：决定何时暂停、恢复并确认光流和测距融合
 class FusionPolicy:
-    """Serialized, retryable transactions with a durable restore obligation.
-
-    Call observe_* / tick / complete under one node lock.  Execute the returned
-    Operation in a different thread, then pass its result to complete.  Snapshot
-    and verify operations require named, fresh FCU readback of both parameters.
-    """
+    # 策略设置：准备超时、恢复条件及状态记录
     def __init__(self, journal, vehicle_id, enabled=False, restore_tilt_deg=80.,
                  application_settle_s=1.2, odom_timeout_s=.3,
                  status_timeout_s=.6, state_timeout_s=1.5,
@@ -208,7 +205,6 @@ class FusionPolicy:
                 self.episode_id = saved["episode_id"]
                 self.restore_required = self.cycle_consumed = True
                 self.restore_intent = saved["desired"] == "restore"
-                # Never infer an ACK from a saved target or from a closed value.
                 self.startup_reconcile = True
                 self.restarted_obligation = True
                 self.recovered_pending = saved.get("pending")
@@ -218,6 +214,7 @@ class FusionPolicy:
             self.fatal = True
             self.error = "restore journal unreadable: {}".format(exc)
 
+    # 姿态反馈：记录机身倾角和姿态时间
     def observe_odom(self, quaternion, source, now, monotonic):
         previous_fresh = self.odom.fresh(now, monotonic)
         reacquiring = (self.last_orientation_receipt is None
@@ -236,17 +233,12 @@ class FusionPolicy:
                 and self.wall_state in RECOVERY_STATES
                 and self.wall.fresh(now, monotonic)):
             if reacquiring:
-                # A real telemetry gap can conceal the whole return to level.
-                # Treat its first fresh measured attitude as recovery re-entry;
-                # stale frames themselves never authorize a request.
                 self.recovery_entry_pending = True
             self._observe_recovery_threshold(now, monotonic)
-            # Capture qualified evidence at the sample rate. A delayed timer
-            # must not lose a crossing while subsequent fresh poses stay level.
-            # This changes only intent; the worker still serializes all writes.
             self._update_restore_intent(now, monotonic)
         return True
 
+    # 侧吸反馈：记下当前侧吸阶段及其时效
     def observe_wall(self, state, source, now, monotonic):
         if not self.wall.observe(source, now, monotonic):
             return False
@@ -263,6 +255,7 @@ class FusionPolicy:
                 self._update_restore_intent(now, monotonic)
         return True
 
+    # 飞控信息：更新连接、解锁状态和时间
     def observe_fcu(self, connected, armed, source, now, monotonic):
         rearmed = not self.armed and bool(armed)
         if not self.fcu.observe(source, now, monotonic):
@@ -272,6 +265,7 @@ class FusionPolicy:
             self.refresh_on_arm = True
         return True
 
+    # 急停反馈：按状态更新当前允许的操作
     def observe_kill(self, active, monotonic):
         newly_active = active and not self.kill_active
         self.kill_active = active
@@ -284,31 +278,27 @@ class FusionPolicy:
         self.restored = False
         self.startup_reconcile = True
         self.restore_intent = False
-        # Supersede queued writes while keeping any dispatched write in its
-        # serial slot. Reconcile only after that write has returned.
         self._request_restore(monotonic)
 
+    # 飞控时效：确认飞控状态能用于下一次操作
     def _vehicle_fresh(self, now, monotonic):
         return self.connected and self.fcu.fresh(now, monotonic)
 
+    # 暂停条件：判断此时是否允许暂时关闭融合
     def _suspension_allowed(self, now, monotonic):
         return bool(not self.kill_active and self._vehicle_fresh(now, monotonic) and self.armed
                     and self.wall.fresh(now, monotonic)
                     and self.wall_state == "WALL_HOLD")
 
+    # 恢复请求更新：根据任务和飞控变化决定是否需恢复
     def _update_restore_intent(self, now, monotonic):
         if self.restore_required and not self.restore_intent:
             if ((self._vehicle_fresh(now, monotonic) and not self.armed)
                     or self._recovery_allows_restore(now, monotonic)):
                 self._request_restore(monotonic)
 
+    # 操作授权：发送前再次检查这次参数操作是否获准
     def authorize_operation(self, operation, now, monotonic):
-        """Recheck live intent immediately before work and after durable I/O.
-
-        The worker calls this under the node lock. A recovery sample can arrive
-        between policy ticks or while fsync is pending; it must invalidate a
-        queued disable before that disable reaches the FCU.
-        """
         self._update_restore_intent(now, monotonic)
         if self.in_flight != operation or operation.revision != self.revision:
             return False
@@ -318,12 +308,14 @@ class FusionPolicy:
             return self._suspension_allowed(now, monotonic)
         return True
 
+    # 记录生成：整理原始值、当前进度和待恢复操作
     def _record(self, pending=None):
         return {"version": 1, "vehicle_id": self.vehicle_id,
                 "episode_id": self.episode_id, "originals": self.originals,
                 "desired": "restore" if self.restore_intent else "suspend",
                 "pending": pending if pending is not None else self.recovered_pending}
 
+    # 保存策略状态：把本轮操作需要的恢复信息交给记录器
     def _save(self, monotonic, pending=None):
         try:
             self.journal.save(self._record(pending))
@@ -332,6 +324,7 @@ class FusionPolicy:
             self._failed("cannot persist restore journal: {}".format(exc), monotonic)
             return False
 
+    # 策略故障：记下失败原因并更新重试状态
     def _failed(self, reason, monotonic):
         self.error = reason
         self.retry_count += 1
@@ -339,16 +332,15 @@ class FusionPolicy:
         self.next_attempt = monotonic + min(self.retry_max_s,
                                            self.retry_initial_s * 2 ** min(self.failures-1, 8))
 
+    # 操作失败处理：按失败的操作类型决定恢复或重试
     def _operation_failed(self, operation, reason, monotonic):
         self._failed(reason, monotonic)
         if (operation.kind == 'set' and self.restore_intent
                 and operation.revision != self.revision):
-            # An old disable may genuinely fail after recovery was requested.
-            # Keep its diagnostic and unknown parameter evidence, but do not
-            # count its retry delay against the new restoration transaction.
             self.failures = 0
             self.next_attempt = monotonic
 
+    # 生成操作：建立带时限和标识的参数任务
     def _operation(self, kind, now, monotonic, parameter="", value=-1):
         self.sequence += 1
         operation = Operation(self.sequence, kind, self.revision, now, monotonic,
@@ -363,6 +355,7 @@ class FusionPolicy:
         self.request_stamp = now
         return operation
 
+    # 操作阶段：记录读写事务已经执行到哪一步
     def mark_operation_stage(self, operation, stage, now, monotonic):
         if self.in_flight != operation:
             return False
@@ -374,6 +367,7 @@ class FusionPolicy:
             self.execution_started_mono = None
         return True
 
+    # 请求恢复：安排重新启用先前保存的融合设置
     def _request_restore(self, monotonic):
         if self.restore_intent:
             return
@@ -381,22 +375,17 @@ class FusionPolicy:
         self.revision += 1
         self.restore_done.clear()
         self.settle_until = None
-        # Disable failures belong to the old intent. Recovery must not inherit
-        # their exponential retry delay; an actual in-flight write still owns
-        # the serial slot until its worker returns.
         self.error = ""
         self.failures = 0
         self.next_attempt = monotonic
-        # Keep any outstanding set in the journal until its actual return.
         op = self.in_flight
         pending = ({"token": op.token, "parameter": op.parameter,
                     "value": op.value, "request_stamp": op.issued_at}
                    if op and op.kind == "set" else None)
         self._save(monotonic, pending)
 
+    # 观察回平阈值：跟踪机身是否已转到允许恢复的范围
     def _observe_recovery_threshold(self, now, monotonic):
-        # This runs at the odometry rate, so a crossing followed by equal-angle
-        # samples cannot be lost between two 10 Hz policy timer callbacks.
         if self.recovery_seen_odom == self.odom.source:
             return
         self.recovery_seen_odom = self.odom.source
@@ -406,12 +395,10 @@ class FusionPolicy:
         if self.tilt <= self.restore_tilt_deg + 1e-9 and (at_entry or toward_level):
             self.recovery_threshold_event = (self.odom.source, now, monotonic)
 
+    # 恢复许可：结合姿态和任务状态决定是否可以恢复融合
     def _recovery_allows_restore(self, now, monotonic):
         if not self.wall.fresh(now, monotonic) or not self.odom.fresh(now, monotonic):
             return False
-        # When the whole decision stack restarted, its initial IDLE/EXIT no
-        # longer carries the previous DETACH state.  The journal proves that
-        # this is recovery of an old suppression, never a new maneuver.
         if self.restarted_obligation and self.wall_state in ("IDLE", "EXIT"):
             return self.tilt <= self.restore_tilt_deg + 1e-9
         if self.wall_state not in RECOVERY_STATES:
@@ -423,20 +410,13 @@ class FusionPolicy:
                     and 0 <= now-event[1] <= self.odom.timeout
                     and 0 <= monotonic-event[2] <= self.odom.timeout)
 
+    # 策略推进：根据最新反馈和事务状态决定下一项操作
     def tick(self, now, monotonic):
-        """Return at most one operation, never abandoning an unresolved call."""
         if self.fatal:
             return None
         vehicle_fresh = self._vehicle_fresh(now, monotonic)
-        # Latch qualifying attitude even while disconnected; execution still
-        # requires a fresh connected FCU, and an unresolved write stays serial.
         self._update_restore_intent(now, monotonic)
         if self.restart_pending:
-            # Deployed MAVROS 1.20.1 waits at most 1 s * (3 + 2) for a
-            # PARAM_SET.  Ten monotonic seconds drain a previous process's
-            # request before a new forced pull / restore; do not lower this
-            # for that implementation.  The old pending record survives any
-            # restart during this quarantine, even if restore intent changes.
             if self.restart_quarantine_until is None:
                 self.restart_quarantine_until = monotonic + self.restart_quarantine_s
             if monotonic < self.restart_quarantine_until:
@@ -453,7 +433,6 @@ class FusionPolicy:
             return None
         if self.restore_required:
             if self.startup_reconcile:
-                # Read-only reconciliation before touching a recovered journal.
                 return self._operation("reconcile", now, monotonic)
             if self.restore_intent:
                 for key in (RANGE, FLOW):
@@ -464,10 +443,6 @@ class FusionPolicy:
                 if monotonic >= self.settle_until:
                     return self._operation("verify", now, monotonic)
             else:
-                # The same live HOLD guard applies to scheduling and dispatch,
-                # including partial suspension in a normal, unrestarted cycle.
-                # Outside HOLD keep the restore obligation, but never enqueue
-                # another disable that dispatch would immediately cancel.
                 if not self._suspension_allowed(now, monotonic):
                     return None
                 for key in (FLOW, RANGE):
@@ -487,7 +462,6 @@ class FusionPolicy:
             self.error = ""
         if self.refresh_on_arm and self.wall_state == "IDLE":
             self.refresh_on_arm = False
-            # Keep the verified snapshot visible until this fresh read completes.
             return self._operation('snapshot', now, monotonic)
         if not self.originals:
             if self.wall_state == "IDLE":
@@ -504,25 +478,20 @@ class FusionPolicy:
             self.ready_after = 0.
             self.disable_done.clear()
             self.restore_done.clear()
-            # _operation persists originals before the very first PARAM_SET.
             return self._operation("set", now, monotonic, FLOW, 0)
         return None
 
+    # 操作完成：核对返回结果，并更新切换或恢复状态
     def complete(self, operation, success, values, now, monotonic, reason=""):
-        """Apply a worker return.  Old ACKs update evidence, never current intent."""
         if self.in_flight != operation:
             return False
         self.in_flight = None
         self.execution_started_mono = None
         self.operation_stage = ''
         if self.emergency_restore and operation.revision != self.revision:
-            # Even an acknowledged old snapshot must not replace the emergency
-            # target. The fresh reconcile read will account for old writes.
             return True
         if not success:
             if values.get('cancelled') is True:
-                # No FCU write occurred. Do not erase confirmed evidence or
-                # classify a same-revision state change as a transport failure.
                 self.error = ''
                 self.next_attempt = monotonic
                 return True
@@ -545,7 +514,6 @@ class FusionPolicy:
                         self.settle_until = monotonic + self.settle_s
                 else:
                     self.disable_done.add(operation.parameter)
-            # A late disable ACK cannot satisfy the restoration barrier.
             if not self._save(monotonic):
                 return True
         else:
@@ -564,9 +532,7 @@ class FusionPolicy:
                 self.startup_reconcile = False
                 self.recovered_pending = None
                 if self.emergency_restore:
-                    # Preserve values already at the requested setting.
                     self.restore_done = {key for key in PARAMETERS if values[key] == self.originals[key]}
-                # Normal restart recovery still explicitly acknowledges both writes.
             elif operation.kind == "verify":
                 if values != self.originals:
                     self.restore_done.clear()
@@ -588,6 +554,7 @@ class FusionPolicy:
         self.next_attempt = monotonic
         return True
 
+    # 状态汇总：返回当前融合阶段、读回值和故障原因
     def status(self, now, monotonic):
         active = self.enabled or self.restore_required or self.fatal
         connected = self._vehicle_fresh(now, monotonic)

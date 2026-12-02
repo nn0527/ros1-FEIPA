@@ -1,22 +1,21 @@
-"""Bounded departure height control. Thrust is collective, not measured lift.
-
-Near a vertical wall the vehicle still needs mechanical support. This controller
-preserves wall pressure until measured attitude provides vertical authority; it
-must not be interpreted as a promise of free-flight lift at 90 degrees.
-"""
+# 数值裁剪：把输入限制在指定范围内
 import math
 
 
+# 数值裁剪：把输入限制在指定范围内
 def bounded(value, low, high):
     return max(low, min(high, value))
 
 
+# 平滑系数：使开始和结束时的控制变化更缓和
 def smooth(value):
     value = bounded(value, 0., 1.)
     return value**3 * (10. + value * (-15. + 6. * value))
 
 
+# 离墙高度控制：用高度和升降速度反馈计算支撑推力
 class DepartureHeightController:
+    # 控制设置：保存高度控制参数与初始状态
     def __init__(self, height_kp=.5, velocity_kp=.3, velocity_ki=.12,
                  integral_limit=.06, correction_limit=.12, up_speed=.10,
                  down_speed=.15, max_thrust=.85, thrust_slew=.50,
@@ -35,12 +34,14 @@ class DepartureHeightController:
         self.active = False
         self.clear_integral()
 
+    # 积分清理：清除之前积累的高度或速度修正
     def clear_integral(self):
         self.integral = 0.
         self.integral_active = False
         self.last_source_stamp = None
         self.integral_budget = 0.
 
+    # 离墙开始：建立本轮高度和推力参考
     def begin(self, height, base, actual_thrust, now):
         if not all(math.isfinite(v) for v in (height, base, actual_thrust, now)):
             raise ValueError('nonfinite departure seed')
@@ -59,20 +60,20 @@ class DepartureHeightController:
         self.requested = actual_thrust
         self.reason = 'departure support initialized from final output'
 
+    # 高度重新定位：改用新的高度基准
     def reanchor(self, height):
-        """Change only the height origin, preserving captured pressure/output."""
         if not self.active or not math.isfinite(height):
             raise ValueError('invalid departure height reanchor')
         self.reference = height
         self.clear_integral()
 
+    # 支撑开始：记录开始支撑的时刻和起始值
     def begin_support(self, base, actual_thrust, now):
-        """Initialize thrust support without a height measurement or target."""
         self.begin(0., base, actual_thrust, now)
         self.reference = self.target_speed = math.nan
 
+    # 支撑更新：计算当前阶段应当维持的支撑
     def update_support(self, vertical_fraction, now, actual_thrust):
-        """Attitude feedforward only; no local position or linear velocity."""
         if not self.active or not all(math.isfinite(x) for x in (vertical_fraction, now, actual_thrust)):
             raise ValueError('invalid departure support feedback')
         if now < self.at or not .1-1e-6 <= actual_thrust <= self.max_thrust+1e-6:
@@ -96,9 +97,9 @@ class DepartureHeightController:
         self.reason = 'attitude-only departure support; waiting for range'
         return self.value
 
+    # 测距更新：根据测距高度更新控制输出
     def update_range(self, height, velocity, vertical_fraction, now, actual_thrust,
                      height_kp, velocity_kp):
-        """Range PD: no cascade, integral, velocity admission or reanchoring."""
         values = (height, vertical_fraction, now, actual_thrust, height_kp, velocity_kp)
         if velocity is not None:
             values += (velocity,)
@@ -128,6 +129,7 @@ class DepartureHeightController:
         self.reason = 'range PD' if velocity is not None else 'range P; waiting for measured range velocity'
         return self.value
 
+    # 推力请求：根据高度与速度误差计算所需推力
     def _requested(self, vertical_fraction, velocity_error, integral, correction_weight=1.,
                    height_correction=None, velocity_weight=1., velocity_kp=None):
         gain = self.velocity_kp if velocity_kp is None else velocity_kp
@@ -143,6 +145,7 @@ class DepartureHeightController:
         return (self.wall_pressure+weight*(support-self.wall_pressure), correction, weight,
                 demand/max(vertical_fraction, .001))
 
+    # 高度控制更新：计算并限制本轮的支撑推力
     def update(self, height, velocity, vertical_fraction, now, source_stamp,
                actual_thrust, integrate=True, correction_weight=1.,
                height_only_kp=None, velocity_weight=1., velocity_kp=None,
@@ -175,8 +178,6 @@ class DepartureHeightController:
             return self.value
         dt = min(.05, now-self.at)
         self.at = now
-        # Low-rate range control needs its full elapsed interval. Keep the
-        # original budget for legacy/other entry points.
         budget_limit = .5 if height_only_kp is not None else .05
         self.integral_budget = min(budget_limit, self.integral_budget+dt)
         vertical_fraction = bounded(vertical_fraction, 0., 1.)
@@ -186,9 +187,6 @@ class DepartureHeightController:
             self.target_speed = 0.
         error = self.target_speed-velocity if velocity is not None else None
         height_correction = (height_only_kp*(self.reference-height) if height_only_kp is not None else None)
-        # Decide authority before a negative correction can lower the full-lift
-        # threshold. While the wall carries weight, neither accumulated height
-        # error nor the velocity P term may demand a later thrust reduction.
         neutral_weight = self._requested(vertical_fraction, None, 0.)[2]
         feedback_weight = self._requested(
             vertical_fraction, error, self.integral, correction_weight,
@@ -197,8 +195,6 @@ class DepartureHeightController:
         self.reference_tracking = allow_reference_tracking and (
             neutral_weight < 1.-1e-9 or feedback_weight < 1.-1e-9 or was_supported)
         if self.reference_tracking:
-            # Include the first full-authority sample in the reanchor so the
-            # handoff starts at the hover feedforward without stored error.
             self.reanchor(height)
             self.target_speed = 0.
             error = -velocity if velocity is not None else None
@@ -211,12 +207,8 @@ class DepartureHeightController:
         previous_source = self.last_source_stamp
         fresh_sample = previous_source is None or source_stamp > previous_source
         source_gap = 0. if previous_source is None else source_stamp-previous_source
-        # Budget wall time separately from sample time: a 20 Hz sensor may
-        # integrate its full interval, while a burst of queued frames cannot.
         source_dt = min(max(0., source_gap), self.integral_budget) if source_gap <= .5 else 0.
         if source_gap > .5:
-            # A fresh frame after a gap starts a new integration interval; never
-            # integrate the missing time or preserve unverified compensation.
             self.integral = 0.
         if fresh_sample:
             self.last_source_stamp = source_stamp

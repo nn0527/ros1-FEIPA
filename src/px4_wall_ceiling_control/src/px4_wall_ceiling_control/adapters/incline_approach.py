@@ -1,8 +1,4 @@
-"""Independent incline approach, copied from the side-wall approach behavior.
-
-ROS sensor/output feedback is shared transport. Targets, equilibrium, PI history,
-height reference and approach parameters belong to incline mode alone.
-"""
+# 斜面接近适配模块：提供本文件中的适配方法。
 import math
 from contextlib import nullcontext
 import rospy
@@ -15,7 +11,9 @@ from px4_wall_ceiling_control.freshness import is_fresh_receipt, is_fresh_source
 from px4_wall_ceiling_control.msg import AttachmentControlCandidate as C
 
 
+# 斜面接近适配：用独立的速度与高度控制让飞机靠近斜面
 class InclineApproachMixin:
+    # 接近设置：读取斜面接近参数并初始化参考状态
     def _init_incline_approach(self):
         defaults = dict(velocity_kp=1.5, velocity_ki=.30, integral_limit_mps2=.20,
             max_acceleration_mps2=.30, target_acceleration_mps2=.10,
@@ -54,6 +52,7 @@ class InclineApproachMixin:
             self._incline_approach_on_target, queue_size=10)
         rospy.Subscriber('/mavros/state', State, self._incline_approach_on_state, queue_size=10)
 
+    # 飞控模式变化：跟踪接管前后的状态和参考
     def _incline_approach_on_state(self, message):
         with getattr(self, 'feedback_lock', nullcontext()):
             previous = self.incline_approach_last_mode
@@ -62,17 +61,17 @@ class InclineApproachMixin:
                 self.incline_approach_reference = self.incline_approach_base = self.incline_approach_takeover = None
             elif (message.connected and previous == 'POSCTL' and message.mode.upper() == 'OFFBOARD'
                     and getattr(self, 'incline_selected', False)):
-                # Capture once at the OFFBOARD edge, not later when a range
-                # gate opens. OFFBOARD echoes can never become the baseline.
                 now = rospy.Time.now()
                 if is_fresh_source(message.header.stamp, self.state_timeout_s, now):
                     self._incline_approach_begin(self._incline_feedback_at(now))
 
+    # 飞控目标：记录接管前的姿态和推力反馈
     def _incline_approach_on_target(self, message):
         flight = getattr(self, 'flight_state', None)
         if flight is not None and flight.mode.upper() == 'POSCTL':
             self.incline_approach_source = (message, rospy.Time.now())
 
+    # 接近准备：更新接管基准与当前控制所需的反馈
     def _incline_approach_prepare(self, now):
         tracker = self.incline_approach_equilibrium
         flight = self.flight_state
@@ -112,6 +111,7 @@ class InclineApproachMixin:
                     rotate_vector(target, (0., 0., 1.)))) >= math.cos(math.radians(5.))
         tracker.observe(source[1].to_sec() if source else 0., target, eligible)
 
+    # 接近开始：固定本轮接近航向、高度和推力基准
     def _incline_approach_begin(self, f):
         if (self.incline_approach_reference is not None and self.incline_approach_base is not None
                 and self.incline_approach_takeover is not None):
@@ -134,12 +134,15 @@ class InclineApproachMixin:
         self.incline_approach_sample = None
         return True
 
+    # 测距条件：检查接近所需的距离反馈
     def _incline_approach_ranges_ready(self, now):
         return bool(self._sensor_health_fresh(now) and self.sensor_health.front_valid and self._front_fresh(now))
 
+    # 移动许可：按测距与配置判断能否继续接近
     def _incline_approach_motion_allowed(self, now):
         return self.incline_approach_params['ignore_range_loss'] or self._incline_approach_ranges_ready(now)
 
+    # 接近故障：查出速度、角速度或反馈等异常
     def _incline_approach_failure(self, f, elapsed, require_control=True):
         p = self.incline_approach_params
         max_front = self.incline_settings.front_ready_distance_m
@@ -155,6 +158,7 @@ class InclineApproachMixin:
             return '斜面自动接近超时'
         return ''
 
+    # 积分步长：根据有效反馈时间确定本轮积分间隔
     def _incline_approach_integral_interval(self, now):
         c = self.incline_approach_controller
         self.incline_approach_applied_axis = None
@@ -195,6 +199,7 @@ class InclineApproachMixin:
             return 0.
         return min(.10, stamp-previous)
 
+    # 接近姿态：把水平修正换算成目标姿态
     def _incline_approach_attitude(self, now, prestream=False):
         tracker = self.incline_approach_equilibrium
         if not tracker.ready:
@@ -223,6 +228,7 @@ class InclineApproachMixin:
             self.incline_approach_reason = '斜面水平速度接近：目标前向%.2fm/s、横向0' % forward
         return q
 
+    # 接近控制：结合当前速度和高度算出姿态与推力
     def _incline_approach_control(self, now, f):
         p = self.incline_approach_params
         q = self._incline_approach_attitude(now)
@@ -237,6 +243,7 @@ class InclineApproachMixin:
             max(0., self.incline_approach_base+correction)/max(fraction, 1.e-3)))
         return q, thrust
 
+    # 接近状态：把本轮接近数据写入状态消息
     def _fill_incline_approach_status(self, status):
         tracker, c = self.incline_approach_equilibrium, self.incline_approach_controller
         now = status.header.stamp

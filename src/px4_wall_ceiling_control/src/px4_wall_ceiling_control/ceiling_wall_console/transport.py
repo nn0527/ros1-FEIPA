@@ -1,4 +1,4 @@
-"""One independent bridge identity per authenticated browser."""
+# 真实后台通信：把网页会话接到机器人共享后台
 import importlib.util
 import json
 from pathlib import Path
@@ -15,9 +15,10 @@ backend = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(backend)
 
 
+# 会话通信：为一个已登录的浏览器维护独立连接身份
 class BridgeTransport(backend.SSHTransport):
-    """Use the existing Pi bridge; never start a second ROS runtime ourselves."""
 
+    # 连接初始化：准备会话状态和请求记录，并启动通信线程
     def __init__(self, args, label):
         self.args = args
         self.label = label
@@ -35,6 +36,7 @@ class BridgeTransport(backend.SSHTransport):
         threading.Thread(target=self.connect_loop, daemon=True).start()
         threading.Thread(target=self.keepalive_loop, daemon=True).start()
 
+    # 连接命令：按本地或远程模式生成后台桥接进程的启动命令
     def command(self):
         workspace = self.args.remote_workspace
         worker = workspace + "/src/px4_wall_ceiling_control/scripts/02operator/wall_console_server.py"
@@ -48,6 +50,7 @@ class BridgeTransport(backend.SSHTransport):
                        self.args.ssh_user + "@" + self.args.ssh_host, shlex.join(command)]
         return command
 
+    # 连接循环：接收实时反馈和请求回执，连接中断后尝试重连
     def connect_loop(self):
         while not self.closed.is_set():
             process = None
@@ -99,6 +102,7 @@ class BridgeTransport(backend.SSHTransport):
                             stream.close()
             self.closed.wait(3)
 
+    # 连接保活：定时发送心跳维持后台会话
     def keepalive_loop(self):
         while not self.closed.wait(2):
             with self.lock:
@@ -109,6 +113,7 @@ class BridgeTransport(backend.SSHTransport):
                     except (OSError, ValueError):
                         pass
 
+    # 关闭连接：结束当前浏览器的桥接进程
     def close(self):
         self.closed.set()
         with self.lock:
@@ -116,11 +121,10 @@ class BridgeTransport(backend.SSHTransport):
             if self.process is not None and self.process.poll() is None:
                 self.process.terminate()
 
+    # 发送操作：检查当前连接和必要权限，再转发操作并等待结果
     def request(self, action, config=None):
         if action == "rc_takeover":
             raise ValueError("测试台已移除独立遥控接管操作")
-        # Ground recovery needs the bridge connection, not fresh FCU telemetry
-        # or authority cached in this browser. The broker checks it centrally.
         if action in ("ceiling", "ceiling_detach", "ceiling_handover", "incline", "incline_detach"):
             with self.lock:
                 if not self.connected or not self.push_enabled or not self.session.get("control") or time.monotonic() - self.arrived >= 2:

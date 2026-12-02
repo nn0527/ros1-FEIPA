@@ -1,2 +1,2 @@
-"""ROS-independent control-domain helpers."""
+# 控制算法包入口：供节点导入控制与判定模块。
 

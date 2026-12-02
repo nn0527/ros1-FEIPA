@@ -1,4 +1,4 @@
-"""Rate bounded transition from measured attitude to live pilot targets."""
+# 平滑遥控接管：计算从自动控制过渡到飞手输入的目标
 import math
 from px4_wall_ceiling_control.domain.geometry import (
     quaternion_angle, quaternion_slerp, quaternion_multiply, quaternion_normalize,
@@ -6,7 +6,9 @@ from px4_wall_ceiling_control.domain.geometry import (
 )
 
 
+# 平滑遥控接管：计算从自动控制过渡到飞手输入的目标
 class RCTakeover:
+    # 接管设置：保存过渡起始姿态、推力和限幅参数
     def __init__(self, attitude, thrust, attitude_rate_deg_s=20., thrust_rate=.15):
         values = tuple(attitude) + (thrust, attitude_rate_deg_s, thrust_rate)
         if (not all(math.isfinite(v) for v in values)
@@ -15,8 +17,6 @@ class RCTakeover:
             raise ValueError('invalid takeover seed or rate')
         self.attitude = quaternion_normalize(attitude)
         self.thrust = thrust
-        # At near-vertical pitch, Euler yaw is undefined. Project body Y
-        # instead of letting signed zero choose opposite 180-degree headings.
         forward = rotate_vector(self.attitude, (1., 0., 0.))
         left = rotate_vector(self.attitude, (0., 1., 0.))
         self.yaw = (math.atan2(forward[1], forward[0]) if math.hypot(*forward[:2]) > 1e-6
@@ -25,10 +25,10 @@ class RCTakeover:
         self.thrust_rate = thrust_rate
         self.elapsed = 0.
 
+    # 接管推进：按当前摇杆指令逐步更新姿态和推力
     def step(self, roll, pitch, yaw_rate, thrust, dt):
         if not all(math.isfinite(v) for v in (roll, pitch, yaw_rate, thrust, dt)):
             raise ValueError('nonfinite pilot target')
-        # A delayed timer must never skip the transition.
         dt = min(.05, max(0., dt))
         self.elapsed += dt
         self.yaw += yaw_rate * dt

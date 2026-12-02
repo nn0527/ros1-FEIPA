@@ -1,2 +1,2 @@
-"""Shared implementation for the px4_wall_ceiling_control ROS nodes."""
+# 共用源码包：供飞行节点和测试台导入控制与通信模块
 

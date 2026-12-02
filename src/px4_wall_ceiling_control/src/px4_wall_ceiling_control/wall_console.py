@@ -1,4 +1,4 @@
-"""HTTP-console state and admission checks; independent of ROS and the browser."""
+# 测试台状态：校验配置并整理机器人反馈和操作准入
 import collections
 import math
 import re
@@ -14,11 +14,11 @@ STABLE_PORTS = {
 LEGACY_PORTS = {"fcu_port": "/dev/ttyUSB0", "ceiling_port": "/dev/ttyUSB1", "front_port": "/dev/ttyUSB2"}
 
 
+# 旧串口迁移：更新符合旧默认组合的设备地址，保留明确指定的其他配置
 def migrate_legacy_ports(values):
-    """Upgrade this bench's old defaults; preserve explicit alternate layouts."""
     if isinstance(values, dict):
         values = dict(values)
-        values.pop("detach_range_manual_target_m", None)  # Retired saved setting.
+        values.pop("detach_range_manual_target_m", None)
     if isinstance(values, dict) and all(values.get(k) == v for k, v in LEGACY_PORTS.items()):
         return dict(values, **STABLE_PORTS)
     return values
@@ -42,6 +42,7 @@ LIMITS["wall_sensor_fusion"] = 0.5
 LIMITS["optical_flow"] = 1.0
 
 
+# 配置校验：检查串口、波特率和控制参数是否能使用
 def validate_config(values):
     if not isinstance(values, dict) or set(values) - set(DEFAULT_CONFIG):
         raise ValueError("配置字段无效")
@@ -61,6 +62,7 @@ def validate_config(values):
     return result
 
 
+# 启动参数：将测试台配置转换成启动程序的参数
 def launch_arguments(config):
     c = validate_config(config)
     return ["roslaunch", "px4_wall_ceiling_control", "wall_console_flight.launch",
@@ -69,7 +71,9 @@ def launch_arguments(config):
             "restrained_bench:=" + ("true" if c["test_profile"] == "restrained_bench" else "false")]
 
 
+# 控制台状态：保存实时反馈与操作结果并检查任务准入
 class ConsoleState:
+    # 状态初始化：准备配置、反馈缓存、事件和操作锁
     def __init__(self, clock=time.monotonic):
         self.clock = clock
         self.lock = threading.RLock()
@@ -84,11 +88,13 @@ class ConsoleState:
         self.ceiling_request = {"state":"NOT_SENT","reason":"尚未发送吸顶请求"}
         self.ceiling_request_seen = False
 
+    # 操作事件：记下一条消息及其级别和时间
     def event(self, text, kind="info"):
         with self.lock:
             self.sequence += 1
             self.events.append({"id": self.sequence, "time": time.time(), "text": text, "kind": kind})
 
+    # 反馈更新：保存新的设备状态及接收时间
     def update(self, name, value):
         with self.lock:
             previous = self.samples.get(name)
@@ -108,6 +114,7 @@ class ConsoleState:
                     "已生效，动作禁用" if value.get("active") else "未触发") +
                     " · 通道 " + str(value.get("channel")), "warning" if value.get("active") or not value.get("valid") else "info")
 
+    # 状态快照：整理最新反馈与当前可用的操作
     def snapshot(self):
         with self.lock:
             now = self.clock()
@@ -117,6 +124,7 @@ class ConsoleState:
                 age = now - item["at"] if item else None
                 status[name] = {"value": item["value"] if item else None, "age_s": age,
                                 "fresh": age is not None and 0 <= age <= limit, "limit_s": limit}
+            # 读取反馈：从快照中取得有效值或使用默认值
             def val(name, default=None):
                 return status[name]["value"] if status[name]["fresh"] else default
             flight, health, estimator, runtime = (val(n, {}) for n in ("state", "health", "estimator", "runtime"))
@@ -199,8 +207,6 @@ class ConsoleState:
                      "等待有效光流、位置与速度反馈：" + (ceiling.get("motion_reason") or "等待新鲜反馈")),
                     (ceiling.get("baseline_ready"), "等待稳定POSCTL平衡姿态和推力基准"),
                 ]
-                # Match CH12: gated requests may wait in POSCTL. The manager
-                # independently requires every takeover gate before OFFBOARD.
                 if runtime.get("ceiling_distance_gate_enabled"):
                     ceiling_wait_conditions = [reason for ok, reason in motion_checks if not ok]
                 else:
@@ -253,6 +259,7 @@ class ConsoleState:
                     "sensor_warnings": sensor_reasons,
                     "launch_error": self.launch_error, "config": dict(self.config), "events": list(self.events)}
 
+    # 吸顶请求：核对准入后发布启动消息
     def send_ceiling(self, publish):
         with self.lock:
             current=self.snapshot()
@@ -275,6 +282,7 @@ class ConsoleState:
                                   "reason":reply.get("reason","等待节点反馈") if isinstance(reply,dict) else "消息已发送，等待节点反馈"}
             self.event("吸顶请求："+self.ceiling_request["reason"])
 
+    # 离顶请求：确认当前吸顶状态允许操作后发送请求
     def send_ceiling_detach(self, publish):
         with self.lock:
             if not self.snapshot()["can_ceiling_detach"]:
@@ -282,8 +290,8 @@ class ConsoleState:
             publish("detach")
             self.event("离顶请求已发送。恢复稳定后可通过测试台或 CH12 确认交回 POSCTL")
 
+    # 贴墙请求：在同一把锁内检查准入并发出启动命令
     def send_wall(self, publish):
-        # Serialize the preflight check and dispatch across tabs and double clicks.
         with self.lock:
             current = self.snapshot()
             if not current["can_wall"]:
@@ -296,6 +304,7 @@ class ConsoleState:
                 raise
             self.event("已发送 wall；等待控制节点确认，尚未判定贴墙成功")
 
+    # 离墙请求：检查当前贴墙状态并发出脱离命令
     def send_detach(self, publish):
         with self.lock:
             current = self.snapshot()
@@ -310,6 +319,7 @@ class ConsoleState:
             self.event("已发送 detach；等待离墙、恢复水平和遥控接管反馈")
 
 
+# 可传输数据：将数据中的无穷或非数值替换成可编码的空值
 def finite_json(value):
     if isinstance(value, float) and not math.isfinite(value):
         return None

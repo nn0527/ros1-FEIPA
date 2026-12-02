@@ -1,12 +1,12 @@
-"""Small, side-effect-free validation helpers shared by runtime nodes."""
+# 数据校验工具：供运行节点统一检查时间和距离
 
 import math
 
 import rospy
 
 
+# 接收时效：判断回调收到消息后是否已超时
 def is_fresh(received_at, timeout_s, now=None):
-    """Return True only when a callback receipt time is recent."""
     if received_at is None:
         return False
     current = now if now is not None else rospy.Time.now()
@@ -14,13 +14,8 @@ def is_fresh(received_at, timeout_s, now=None):
     return 0.0 <= age <= timeout_s
 
 
+# 回调接收时效：允许控制周期采用稍早的时钟值，再检查接收时间
 def is_fresh_receipt(received_at, timeout_s, now=None):
-    """Local callback receipts may advance while a control tick uses its old now.
-
-    Re-read ROS time only for that negative-age race. Future timestamps relative
-    to the live clock remain invalid; ordinary age/timeouts are never extended.
-    Do not use this helper as permission to accept an external future timestamp.
-    """
     if received_at is None:
         return False
     current = now if now is not None else rospy.Time.now()
@@ -32,15 +27,8 @@ def is_fresh_receipt(received_at, timeout_s, now=None):
     return is_fresh(received_at, timeout_s, current)
 
 
+# 源时间戳：单独检查消息产生时间，处理过期和超出容差的未来时间
 def is_fresh_source(stamp, timeout_s, now=None, future_tolerance_s=0.1):
-    """Validate a *source* timestamp separately from local receipt freshness.
-
-    MAVROS maps FCU sample times into ROS time; a bounded mapping lead is
-    allowed, but missing/zero stamps never authorize feedback. Locally
-    generated commands must pass future_tolerance_s=0.0. This helper does not
-    prove clock synchronization or sample uniqueness; callers also reject
-    duplicate/out-of-order samples and retain independent receipt timeouts.
-    """
     if stamp is None:
         return False
     try:
@@ -52,9 +40,6 @@ def is_fresh_source(stamp, timeout_s, now=None, future_tolerance_s=0.1):
             return False
         if source <= 0.0 or timeout < 0.0 or future < 0.0:
             return False
-        # A callback can deliver a sample during a timer whose 'now' was read
-        # slightly earlier. Compare against the live clock before declaring a
-        # future sample; do not extend the configured source-age limit.
         if source > current:
             try:
                 current = max(current, rospy.Time.now().to_sec())
@@ -66,8 +51,8 @@ def is_fresh_source(stamp, timeout_s, now=None, future_tolerance_s=0.1):
         return False
 
 
+# 测距有效性：检查读数是否为有限值并在量程内
 def is_valid_range(message):
-    """Validate a sensor_msgs/Range without treating +/-inf as a command."""
     if message is None or not math.isfinite(message.range):
         return False
     if message.max_range > message.min_range:
@@ -75,5 +60,6 @@ def is_valid_range(message):
     return message.range > 0.0
 
 
+# 数值限幅：把输入限制在指定上下界之间
 def clamp(value, lower, upper):
     return max(lower, min(upper, value))

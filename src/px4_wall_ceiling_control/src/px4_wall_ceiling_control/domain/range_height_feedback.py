@@ -1,9 +1,4 @@
-"""Source-timed floor range feedback. No ROS, EKF height or flow-quality gate.
-
-OpticalFlowRad has no independent usable distance timestamp on this vehicle
-(time_delta_distance_us == 0). A sample means a new *message* carrying distance,
-not a proven new hardware ranging event. All times use the same ROS source clock.
-"""
+# 测距高度参数：保存雷达安装、测量边界和锁定条件
 import math
 from collections import deque
 from dataclasses import dataclass
@@ -11,6 +6,7 @@ from dataclasses import dataclass
 from .geometry import quaternion_normalize, quaternion_slerp, rotate_vector
 
 
+# 测距高度参数：保存雷达安装、测量边界和锁定条件
 @dataclass(frozen=True)
 class RangeHeightConfig:
     entry_tilt_deg: float = 10.
@@ -29,11 +25,9 @@ class RangeHeightConfig:
     speed_tolerance_mps: float = .20
     stable_time_s: float = 1.
     stable_min_samples: int = 4
-    # No invented hardware range. Set these from the installed device limits.
     min_distance_m: float = 0.
     max_distance_m: float = 0.
     sensor_axis_body: tuple = (0., 0., -1.)
-    # Vector from sensor origin to controlled reference point, in FLU body.
     reference_offset_body_m: tuple = (0., 0., 0.)
     geometry_confirmed: bool = False
     future_tolerance_s: float = .10
@@ -46,6 +40,7 @@ class RangeHeightConfig:
     max_vertical_speed_mps: float = 2.
     output_sync_timeout_s: float = .30
 
+    # 配置检查：核对各项测距设置是否有效
     def __post_init__(self):
         positive = (self.entry_tilt_deg, self.operating_tilt_deg, self.timeout_s,
                     self.pose_interp_max_span_s, self.pose_wait_s,
@@ -75,11 +70,13 @@ class RangeHeightConfig:
                 and 0 <= self.min_distance_m <= self.max_distance_m):
             raise ValueError('invalid device range limits')
 
+    # 安装就绪：检查雷达安装参数是否足以参与控制
     @property
     def installation_ready(self):
         return self.geometry_confirmed and self.max_distance_m > self.min_distance_m
 
 
+# 测距高度快照：整理当前高度、速度和相关时效
 @dataclass(frozen=True)
 class RangeHeightSnapshot:
     episode: int
@@ -113,12 +110,15 @@ class RangeHeightSnapshot:
     pose_wait_s: float
 
 
+# 测距高度反馈：对齐距离与姿态以估计高度和升降速度
 class RangeHeightFeedback:
+    # 反馈初始化：建立配置和采样记录
     def __init__(self, config=None):
         self.config = config or RangeHeightConfig()
         self.poses = deque(maxlen=512)
         self.reset()
 
+    # 反馈重置：清除本轮测距历史与控制状态
     def reset(self):
         self.episode = 0
         self.started = None
@@ -153,18 +153,19 @@ class RangeHeightFeedback:
         self.target_source = 'range_first_qualified_message'
         self.action_started = None
 
+    # 距失效起点：读取测距失效开始时间
     @property
     def invalid_since(self):
-        """Compatibility alias: invalid_since now means height invalidity only."""
         return self.height_invalid_since
 
+    # 设置失效起点：更新测距失效开始时间
     @invalid_since.setter
     def invalid_since(self, value):
         self.height_invalid_since = value
 
 
+    # 恢复目标捕获：记录恢复阶段要维持的高度
     def capture_recovery_target(self, now):
-        """One explicit phase-boundary reanchor; never refresh while retreating."""
         s = self.read_snapshot(now)
         if not s.valid or not math.isfinite(s.projected_height) or s.projected_height <= 0:
             raise ValueError('恢复退墙等待新鲜有效的实际测距高度')
@@ -174,21 +175,25 @@ class RangeHeightFeedback:
         self.action_started = now
         return self.target
 
+    # 参考锁定状态：判断当前是否有已锁定的测距参考
     @property
     def locked(self):
         return self.lock_source is not None
 
+    # 测距离墙开始：为本轮控制准备测距和参考状态
     def begin(self, episode, now, config=None):
-        self.reset()  # Keep the pre-entry attitude buffer, discard old ranges.
+        self.reset()
         if config is not None:
             self.config = config
         self.episode, self.started = episode, now
         self.reason = '等待采样倾角和首条合格测距'
 
+    # 拒绝读数：记录该样本不能用于测距反馈的原因
     def _reject(self, reason):
         self.rejected[reason] = self.rejected.get(reason, 0)+1
         self.reason = reason
 
+    # 姿态采样：保存与雷达数据配对用的姿态
     def observe_pose(self, source, received, quaternion):
         if (not all(math.isfinite(v) for v in (source, received, *quaternion))
                 or source <= 0 or abs(sum(v*v for v in quaternion)-1.) > .01
@@ -197,6 +202,7 @@ class RangeHeightFeedback:
         self.poses.append((source, received, quaternion_normalize(quaternion)))
         self.process(received)
 
+    # 距离采样：保存满足时间和量程要求的测距
     def observe_range(self, source, received, distance):
         if self.started is None:
             return
@@ -216,12 +222,12 @@ class RangeHeightFeedback:
             self._reject('测距无效或超出设备量程')
             return
         if len(self.pending) == self.pending.maxlen:
-            # Never overwrite the first pending candidate with a later one.
             self._reject('等待首帧姿态时测距队列已满')
             return
         self.pending.append((source, received, distance))
         self.process(received)
 
+    # 查询指定时刻姿态：在有效采样中寻找与测距匹配的姿态
     def _pose_at(self, source, now, allow_nearest=False):
         c = self.config
         poses = [p for p in self.poses if 0 <= now-p[1] <= c.timeout_s
@@ -234,8 +240,6 @@ class RangeHeightFeedback:
                 left, right = source-before[0], after[0]-source
                 q = before[2] if span == 0 else quaternion_slerp(before[2], after[2], left/span)
                 return q, left, right, span
-        # A nearby source-timed pose is enough for a demo. Requiring two
-        # bracketing messages made ordinary asynchronous arrivals reject data.
         if allow_nearest and poses:
             nearest = min(poses, key=lambda p: abs(p[0]-source))
             distance = abs(nearest[0]-source)
@@ -243,6 +247,7 @@ class RangeHeightFeedback:
                 return nearest[2], max(0., source-nearest[0]), max(0., nearest[0]-source), distance
         return None
 
+    # 速度作废：清除当前不再可信的升降速度
     def _invalidate_velocity(self, now, reason, reset_history=False, invalidate_fast=True):
         if reset_history:
             self.samples.clear()
@@ -260,12 +265,14 @@ class RangeHeightFeedback:
             self.fast_velocity_source = None
             self.fast_velocity_reason = reason
 
+    # 高度作废：清除当前不再可信的高度估计
     def _invalidate_height(self, now, reason, reset_history=True):
         if self.height_invalid_since is None:
             self.height_invalid_since = now
         self._invalidate_velocity(now, reason, reset_history=reset_history)
         self.reason = reason
 
+    # 反馈处理：用本轮测距与姿态更新高度和速度
     def process(self, now):
         if self.started is None:
             return
@@ -312,7 +319,7 @@ class RangeHeightFeedback:
                     continue
             first = not self.locked
             if first:
-                self.target = height  # Deterministic geometry, never a delayed average.
+                self.target = height
                 self.lock_source, self.lock_received, self.lock_time = source, received, now
                 self.action_started = now
                 self.lock_raw, self.lock_height, self.lock_tilt = distance, height, tilt
@@ -333,8 +340,6 @@ class RangeHeightFeedback:
             self.pose_wait_s = max(0., now-received)
             self.count += 1
 
-            # Accumulate short frame intervals instead of repeatedly discarding
-            # velocity when the sensor publishes faster than velocity_min_dt_s.
             fast_pair = next((p for p in reversed(self.fast_samples)
                               if source-p[0] >= c.velocity_min_dt_s-1.e-9), None)
             if fast_pair is not None:
@@ -394,12 +399,13 @@ class RangeHeightFeedback:
             expired_at = min(self.source, self.received)+c.timeout_s
             self._invalidate_height(expired_at, '测距高度反馈过期')
 
+    # 生成快照：整理当前估计值和有效性
     def snapshot(self, now):
         self.process(now)
         return self.read_snapshot(now)
 
+    # 读取快照：取得供控制节点使用的反馈结果
     def read_snapshot(self, now):
-        """Read feedback without processing pending frames or changing clocks."""
         age = max(now-self.source, now-self.received) if self.locked else math.inf
         valid = bool(self.locked and self.height_invalid_since is None
                      and -self.config.future_tolerance_s <= now-self.source <= self.config.timeout_s

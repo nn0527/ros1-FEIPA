@@ -1,9 +1,4 @@
-"""Named PARAM_REQUEST_READ/PARAM_SET via the existing MAVROS link.
-
-No serial device is opened, no full parameter pull, no cache-only readback.
-MAVLink has no parameter transaction ID: serialize exchanges, filter target,
-name/type/value and pre-dispatch packets, and retain write intent on timeout.
-"""
+# 整数参数解码模块：提供本文件中的适配方法。
 import math
 import struct
 import threading
@@ -12,23 +7,25 @@ import time
 from px4_wall_ceiling_control.domain.wall_sensor_fusion import FLOW, RANGE
 
 
+# 整数参数解码：核对来源并解析飞控返回的参数值
 def decode_integer_parameter(message, target_system, target_component):
     if (message.msgid != 22 or message.sysid != target_system
             or message.compid != target_component or message.framing_status != 1):
         return None
     payload = struct.pack('<{}Q'.format(len(message.payload64)), *message.payload64)[:message.len]
-    # MAVLink2 may trim zero tails. PARAM_VALUE is 25 bytes before trimming.
     if len(payload) < 8 or len(payload) > 25:
         return None
     payload = payload.ljust(25, b'\0')
     name = payload[8:24].split(b'\0', 1)[0].decode('ascii', errors='replace')
-    if name not in (FLOW, RANGE) or payload[24] != 6:  # MAV_PARAM_TYPE_INT32 (bytewise PX4 encoding)
+    if name not in (FLOW, RANGE) or payload[24] != 6:
         return None
     value = struct.unpack('<i', payload[:4])[0]
     return (name, value) if 0 <= value <= 2147483647 else None
 
 
+# 飞控参数通道：通过 MAVROS 发出参数请求并接收回复
 class MavrosParameterTransport:
+    # 通信设置：保存目标飞控并建立消息连接
     def __init__(self, namespace):
         import rospy
         from mavros_msgs.msg import Mavlink
@@ -51,8 +48,9 @@ class MavrosParameterTransport:
         self.subscriber = rospy.Subscriber('/mavlink/from', Mavlink, self._on_message,
                                            queue_size=100, tcp_nodelay=True)
 
+    # 参数回复：把当前等待的参数结果交给读取方
     def _on_message(self, message):
-        received = time.monotonic()  # before waiting for our short memory lock
+        received = time.monotonic()
         value = decode_integer_parameter(message, self.target_system, self.target_component)
         if value is None:
             return
@@ -64,12 +62,12 @@ class MavrosParameterTransport:
             self.responses = self.responses[-32:]
             self.condition.notify_all()
 
+    # 发送请求：将读取或设置请求发给飞控
     def _publish(self, parameter, expected):
         if expected is None:
             packet = self.encoder.param_request_read_encode(self.target_system,
                 self.target_component, parameter.encode('ascii'), -1)
         else:
-            # PARAM_SET transports int32 bits in the float field, not a numeric cast.
             encoded = struct.unpack('<f', struct.pack('<i', expected))[0]
             packet = self.encoder.param_set_encode(self.target_system,
                 self.target_component, parameter.encode('ascii'), encoded, 6)
@@ -87,6 +85,7 @@ class MavrosParameterTransport:
         message.payload64 = list(struct.unpack('<{}Q'.format(len(padded)//8), padded))
         self.publisher.publish(message)
 
+    # 参数往返：等待指定参数的匹配回复
     def _exchange(self, parameter, expected=None):
         for _attempt in range(self.retries+1):
             with self.condition:
@@ -105,6 +104,7 @@ class MavrosParameterTransport:
                     self.condition.wait(remaining)
         raise RuntimeError('fresh PARAM_VALUE timeout: '+parameter)
 
+    # 执行操作：按管理策略执行本次参数读写
     def execute(self, operation):
         if operation.kind == 'set':
             if operation.parameter not in (FLOW, RANGE) or not 0 <= operation.value <= 2147483647:

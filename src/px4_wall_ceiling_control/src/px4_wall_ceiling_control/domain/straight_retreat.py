@@ -1,11 +1,13 @@
-"""Independent lateral damping around a trusted hover roll, at fixed heading."""
+# 直线退墙姿态：生成沿既定方向退墙时使用的参考
 import math
 
 from px4_wall_ceiling_control.domain.geometry import clamp, euler_from_quaternion
 from px4_wall_ceiling_control.domain.recovery_attitude_limits import attitude_from_axis_yaw
 
 
+# 直线退墙姿态：生成沿既定方向退墙时使用的参考
 class StraightRetreatAttitude:
+    # 参考设置：保存退墙航向和姿态相关参数
     def __init__(self, lateral_kp=.5, roll_correction=math.radians(2.),
                  roll_rate=math.radians(1.)):
         if (not all(math.isfinite(v) and v > 0 for v in
@@ -18,11 +20,11 @@ class StraightRetreatAttitude:
         self.roll_rate = roll_rate
         self.roll = None
 
+    # 参考重置：清除当前退墙方向记录
     def reset(self, axis, yaw):
-        # Reexpress the entry thrust axis at the frozen heading, rather than
-        # learning a new heading from the aircraft after its detach rotation.
         self.roll = euler_from_quaternion(attitude_from_axis_yaw(axis, yaw))[0]
 
+    # 目标姿态：根据本轮退墙方向或修正量计算机身朝向
     def attitude(self, baseline, forward_attitude, lateral_velocity, yaw, dt,
                  max_tilt, lateral_acceleration_limit):
         values = (*baseline, *forward_attitude, lateral_velocity, yaw, dt,
@@ -33,8 +35,6 @@ class StraightRetreatAttitude:
         base_roll = euler_from_quaternion(attitude_from_axis_yaw(baseline, yaw))[0]
         if self.roll is None:
             self.roll = base_roll
-        # Positive leftward speed needs rightward acceleration (positive roll
-        # in ROS FLU/ENU). No lateral integral is accumulated.
         acceleration = clamp(self.lateral_kp*lateral_velocity,
                              -lateral_acceleration_limit, lateral_acceleration_limit)
         correction = clamp(math.atan2(acceleration, 9.80665),
@@ -43,9 +43,6 @@ class StraightRetreatAttitude:
         step = self.roll_rate*min(.05, max(0., dt))
         self.roll += clamp(desired-self.roll, -step, step)
         pitch = euler_from_quaternion(forward_attitude)[1]
-        # Allocate the remaining cone to pitch without accelerating a roll
-        # return from an entry outside the normal cone. The final mux retains
-        # its existing independent safety projection and slew limits.
         cone = max(max_tilt, abs(self.roll))
         pitch_limit = math.acos(clamp(math.cos(cone)/math.cos(self.roll), -1., 1.))
         pitch = clamp(pitch, -pitch_limit, pitch_limit)
