@@ -15,7 +15,7 @@
 | 入口 | 飞行模式 | 关键覆盖 | 用途 |
 |---|---|---|---|
 | `launch/system/attachment_terminal_flight.launch` | 吸顶 `POSCTL`、侧吸 `ALTCTL` | `flight_enabled` 默认 `false` | 终端/CH12 入口，见 [人员操作手册](07operation.md) |
-| `launch/system/wall_console_flight.launch` | 吸顶与侧吸均 `POSCTL` | `hold_timeout_s=0`、`hold_require_explicit_detach=true`、融合高度、`surface_hold_thrust=0.60`、默认下降 0.40 m | 测试台入口，见 [人员操作手册](07operation.md) |
+| `launch/system/wall_console_flight.launch` | 吸顶与侧吸均 `POSCTL` | `hold_timeout_s=0`、`hold_require_explicit_detach=true`、下视测距高度、`surface_hold_thrust=0.60`、默认下降 0.40 m | 测试台入口，见 [人员操作手册](07operation.md) |
 
 两个入口共用同一套吸顶链路。`attachment_terminal_flight.launch` 之外不再有独立的
 吸顶台架入口。
@@ -36,8 +36,8 @@ PRESTREAM -> ENTERING -> OFFBOARD 实反馈
 | `CEILING_ARMED` | 已在目标模式稳定飞行、已解锁、急停清除、失联保护核验通过、平衡姿态与推力已采样 | 冻结平衡姿态与 FCU 推力最多 2 s；锁定初始顶距 `d0` 与离地高度 `h0`；零竖直速度等待 |
 | `APPROACH` | 顶距准入、运动反馈有效、未暂停 | 上升速度目标 = min(最大速度、距离比例目标、制动界限)，当前最大 `0.15 m/s`、比例 `0.5 /s`、目标加速度 `0.15 m/s²`；冻结航向，弱位置环 + 水平速度 PI |
 | `ATTACH_CONTROL` | 有效原始顶距 ≤ 0.067 m，竖直速度绝对值 ≤ 0.10 m/s，总倾角 ≤ 5° 且反馈有效 | 不保留主动上升速度；推力在 `[surface_hold_thrust, attach_max_thrust]` 之间按 `0.02 /s` 调整（当前 0.60 / 0.60） |
-| `SURFACE_HOLD` | 接触判据连续新样本覆盖 0.5 s | 推力固定 `surface_hold_thrust`；推力轴与横滚/俯仰保持在 ≤5° 包络内，**航向不锁定**：姿态目标跟随机体绕机体 Z 轴的实测转动，轮子带动机体转弯时控制器不去拉回旧航向；HOLD 的接触角速度判据只取横滚/俯仰分量，轴向转速不判为接触异常；记录融合高度作为离顶基准 |
-| `DETACH` | 脱离命令、取消、接触失败或接触安全条件失效 | 按融合高度下降（0.40 m，上限 1.50 m），最大向下 `0.15 m/s`，超时 YAML 5 s / 测试台入口 20 s |
+| `SURFACE_HOLD` | 接触判据连续新样本覆盖 0.5 s | 推力固定 `surface_hold_thrust`；推力轴与横滚/俯仰保持在 ≤5° 包络内，**航向不锁定**：姿态目标跟随机体绕机体 Z 轴的实测转动，轮子带动机体转弯时控制器不去拉回旧航向；HOLD 的接触角速度判据只取横滚/俯仰分量，轴向转速不判为接触异常；记录当前启用的高度反馈作为离顶基准 |
+| `DETACH` | 脱离命令、取消、接触失败或接触安全条件失效 | 按当前启用的高度反馈下降（0.40 m，上限 1.50 m），最大向下 `0.15 m/s`，超时 YAML 5 s / 测试台入口 20 s |
 | `RECOVERY_HOVER` | 下降量达标 | 高度闭环 + 水平/姿态稳定判据；稳定后锁定实测姿态，高度闭环继续 |
 | `NORMAL_FLIGHT` | 锁定后收到晚于锁定时刻的第三次有效 CH12 | 请求 `POSCTL`，以飞控实际模式反馈确认交回 |
 
@@ -47,19 +47,19 @@ PRESTREAM -> ENTERING -> OFFBOARD 实反馈
 
 ## 3. 顶距来源（唯一链路）
 
-吸顶只保留“接管时锁定的顶部基准 + 朝下光流升高量”这一条链路：
+接近阶段使用“接管时锁定的顶部基准 + 朝下光流升高量”估算剩余顶距。
 
 - 进入 `CEILING_ARMED` 时要求有效顶部测距与有效朝下光流测距；顶部接收时间与光流
   源时间差、光流与姿态时间差均不得超过 0.20 s。
 - 使用 `/mavros/px4flow/raw/optical_flow_rad.distance` 按机体 z 轴与 ENU 竖直夹角
   投影得到离地高度 `h`；剩余顶部竖直距离 `d = d0 - (h - h0)`。
-- 基准锁定后，顶部新数据与顶部健康状态不再参与本轮距离控制，也不能重写基准。
+- 基准锁定后，顶部新读数不会重写估算基准。顶部雷达仍用于接触确认和保持阶段检查。
 - 内层速度反馈仍取 PX4 融合里程计竖直速度，不对测距求导替代速度反馈。
 - 回到 `NORMAL_FLIGHT` 后丢弃基准，下一轮必须重新取得有效顶部测距。
 
 兼容说明：消息字段 `ceiling_distance_raw_m` / `ceiling_distance_filtered_m` 在此链路
 承载的是**基准估算的轴向顶部距离**，不是顶部雷达实测值；`reason` 会注明来源。
-该估算依赖静止、连续的平面地面与天花板，地面斜坡、顶部高度变化或基准误差都会
+离顶高度反馈优先使用已启用的下视测距，其次才选用融合高度或气压。该顶距估算依赖静止、连续的平面地面与天花板，地面斜坡、顶部高度变化或基准误差都会
 影响距离，不能独立证明实体接触、吸附或压缩量。
 
 ## 4. 时间、行程与失效保护
@@ -135,12 +135,12 @@ PRESTREAM -> ENTERING -> OFFBOARD 实反馈
 flowchart TD
     SEL(["CH9 选择吸顶<br/>+ 操作请求 enable_control"])
     NF["NORMAL_FLIGHT<br/>待命，不持有 控制权"]
-    ADM{"准入<br/>已解锁、OFFBOARD 稳定飞行、急停清除、失联保护核验通过<br/>顶部测距与朝下光流有效且时间差 ≤0.20 s<br/>平衡姿态/推力已采样，融合高度可用"}
+    ADM{"准入<br/>已解锁、OFFBOARD 稳定飞行、急停清除、失联保护核验通过<br/>顶部测距与朝下光流有效且时间差 ≤0.20 s<br/>平衡姿态/推力已采样，所需高度反馈可用"}
     AR["CEILING_ARMED<br/>冻结平衡姿态与 FCU 推力 ≤2 s<br/>锁定初始顶距 d0 与离地高度 h0，零竖直速度<br/>等待 控制权=1 确认"]
     AP["APPROACH<br/>竖直速度 = min 0.15 m/s、0.5·顶距误差、制动界限<br/>目标加速度 0.15 m/s²，冻结航向"]
     AC["ATTACH_CONTROL<br/>不保留上升速度<br/>推力在 surface_hold_thrust–attach_max_thrust 间按 0.02 /s 调整<br/>当前两者均为 0.60"]
-    SH["SURFACE_HOLD<br/>推力固定 0.60<br/>推力轴与横滚/俯仰 ≤5°，航向不锁定<br/>记录融合高度作为离顶基准"]
-    DT["DETACH<br/>按融合高度下降 0.40 m<br/>上限 1.50 m、最大向下 0.15 m/s"]
+    SH["SURFACE_HOLD<br/>推力固定 0.60<br/>推力轴与横滚/俯仰 ≤5°，航向不锁定<br/>记录当前启用的高度反馈作为离顶基准"]
+    DT["DETACH<br/>按当前启用的高度反馈下降 0.40 m<br/>上限 1.50 m、最大向下 0.15 m/s"]
     RH["RECOVERY_HOVER<br/>高度带闭环 + XY 闭环 + 姿态/角速度稳定判据"]
     LOCK["恢复确认锁存<br/>recovery_attitude_locked<br/>姿态不冻结，XY 与高度带闭环继续"]
     AB["ABORT<br/>锁存降落意图，不再走正常 POSCTL 交接"]
@@ -246,7 +246,7 @@ flowchart TD
 
 - 接触距离、压缩量与脱离推力仍需真实机架确认；无独立吸附机构时必须实测接触阈值，
   否则可能永远无法确认贴顶。
-- 融合高度与竖直速度来自 PX4 估计；估计跳变、传感器外参和地面平整度都会影响结果。
+- 竖直速度来自 PX4 估计，下视测距高度还受传感器外参和地面平整度影响。
 - 上方飞行器姿态估计是否满足 5°/10° 包络，需要在 SITL/受控台架与实飞记录中确认。
 - 误把 ROS 侧融合输出当作 PX4 实际融合了现场传感器是常见错误，需用 ULog 核实。
 

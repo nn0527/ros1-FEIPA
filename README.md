@@ -1,54 +1,14 @@
-# catkin_ws
+# 飞爬工作区
 
-ROS1 Noetic workspace for PX4 wall/ceiling attachment control.
+## 诊断脚本
 
-Use the unified `ceiling_wall_console` test console; see
-[`console.md`](src/px4_wall_ceiling_control/docs/console.md).
-The old 8787 console, Windows launcher and portable build entry have been removed.
-The ROS bridge backend remains shared by the unified console.
+- `analyze_feedback_gap.py` 找出飞行日志中 ROS 话题的断流时段。
+- `analyze_recover_drift.py` 分析侧吸离墙后恢复阶段的漂移。
+- `check_live_feedback.py` 查看测试台后台的实时反馈，统计消息间隔和过期情况。
+- `check_mavros_log_stall.py` 对比 MAVROS 日志和飞行记录，排查日志延迟。
 
-## Packages
+## 离线测试台
 
-| Package | Responsibility | Primary documentation |
-|---|---|---|
-| `px4_wall_ceiling_control` | Dual range sensors, ceiling/wall decisions, owner arbitration and MAVROS output | [`src/px4_wall_ceiling_control/README.md`](src/px4_wall_ceiling_control/README.md) |
+双击 `Start-CeilingWallConsole.cmd`（Windows）或 `Start-CeilingWallConsole.command`（macOS），在本机启动离线测试台。默认端口为 `8791`，访问码为 `offline`。
 
-Production logic belongs inside a ROS package. Workspace-root files are limited
-to workspace metadata and this index; test procedures live beside the package
-that owns them.
-
-## Build
-
-```bash
-cd /home/cry/catkin_ws
-source /opt/ros/noetic/setup.bash
-catkin_make
-source devel/setup.bash
-```
-
-## Collaboration
-
-Repository: https://gitee.com/yls2026/wall-climbing-robot
-
-Create a working branch from `develop` and submit a pull request back to
-`develop`. The initial workspace import is on
-`import/catkin-workspace-20261002`.
-
-```bash
-git clone git@gitee.com:yls2026/wall-climbing-robot.git catkin_ws
-cd catkin_ws
-git switch develop
-git switch -c your-working-branch
-```
-
-Build outputs, Python environments, logs, ROS bags and generated telemetry are
-excluded from Git.
-
-## ceiling_wall_console
-
-顶吸与侧吸测试台源码已迁入 `src/px4_wall_ceiling_control`。
-本机离线预览可双击 `Start-CeilingWallConsole.command`（Mac）或 `Start-CeilingWallConsole.cmd`（Windows），
-打开 `http://127.0.0.1:8791/login`，使用离线访问码 `offline`。
-申请控制权后可切换阶段、定高及异常场景，无需连接树莓派。
-真实树莓派测试台继续使用 8790 端口。
-目录、启动、部署与验证说明见 [测试台文档](src/px4_wall_ceiling_control/docs/console.md)。
+项目结构、构建方法和操作流程见 [控制包 README](src/px4_wall_ceiling_control/README.md)。

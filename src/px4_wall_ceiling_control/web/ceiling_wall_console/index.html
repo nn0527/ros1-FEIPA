@@ -37,13 +37,13 @@
 </section>
 <div class="taskStatusGrid" aria-label="顶吸实时进度">
 <div><label>吸附保持</label><strong id="ceilingHold">等待保持反馈</strong></div>
-<div><label>脱离高度</label><strong id="ceilingDescent">等待融合高度反馈</strong></div>
+<div><label>脱离高度</label><strong id="ceilingDescent">等待离顶高度反馈</strong></div>
 <div><label>控制反馈</label><strong id="ceilingManual">等待协调反馈</strong></div>
 <div><label>恢复与交回</label><strong id="ceilingRecovery">等待恢复反馈</strong></div>
 </div>
 <p id="ceilingMotion" class="muted taskDiagnostic" role="status">水平稳定控制：等待反馈</p>
 <div class="taskDetails" aria-label="飞控失联保护核验"><strong>飞控失联保护：<span id="ceilingFailsafeState">未核验</span></strong><p id="ceilingFailsafeRC" class="muted">COM_OBL_RC_ACT：目标 4，等待读回</p><p id="ceilingFailsafeLoss" class="muted">COM_OF_LOSS_T：目标 2.0 s，等待读回</p><p id="ceilingFailsafeReason" class="muted" role="status">等待核验反馈</p></div>
-<details class="taskDetails"><summary>顶吸流程与遥控操作说明</summary><p>模式只在测试台选择并使用对应按钮启动，CH8不参与；保持时可用CH12或对应脱离按钮请求脱离。提交顶吸请求后仍由飞手控制POSCTL，控制节点等待有效顶部测距及估计器、平衡基准等接管条件，不限制在1 m以内。接管后从当前高度按顶距闭环上升，最大目标速度0.15 m/s，接近顶部连续减速；有效顶距≤6.7 cm时直接使用保持推力0.55，停止主动上升，不因顶距更小而减推力；速度、姿态及新鲜距离反馈持续稳定后进入保持。保持推力目标0.55，保持时等待遥控器脱离请求；已发出的脱离请求或反馈异常时进入安全降落流程，以飞控实际模式确认。</p><p>脱离时以当前 PX4 融合高度锁定下降0.40 m目标，按剩余距离减速、速度PI调节推力，高度和速度连续稳定后恢复悬停；仅在DETACH阶段下降超过1.50 m时中止。高度与竖直速度采用 PX4 融合里程计，测距参与有效性检查，气压仅作辅助对照，不作为正常达标门槛。允许阶段摇杆可微调横滚/俯仰：人工修正时减弱位置回拉、暂停积分；回中后平滑恢复。恢复交回还需本轮遥控反馈有效、微调消退和位置权重恢复。恢复后保持高度与 XY 闭环，允许受限遥控修正；高度控制范围为目标 ±10 cm，交回允许 ±15 cm，并同时满足速度、姿态与连续稳定条件；恢复稳定后，可通过测试台或 CH12 确认交回，最终以飞控 POSCTL 及控制权释放确认完成。</p></details>
+<details class="taskDetails"><summary>顶吸流程与遥控操作说明</summary><p>在测试台选好任务后点击启动。启用遥控任务选择时，启动请求须与 CH9 的稳定档位一致，也可用 CH12 触发；保持时可用 CH12 或脱离按钮请求脱离。提交顶吸请求后仍由飞手控制POSCTL，控制节点等待有效顶部测距及估计器、平衡基准等接管条件，不限制在1 m以内。接管后从当前高度按顶距闭环上升，最大目标速度0.15 m/s，接近顶部连续减速；有效顶距≤6.7 cm时直接使用保持推力0.60，停止主动上升，不因顶距更小而减推力；速度、姿态及新鲜距离反馈持续稳定后进入保持。保持推力目标0.60，保持时等待遥控器脱离请求；正常脱离走下降和恢复流程，符合异常降落判据时请求自动降落，以飞控实际模式确认。</p><p>默认用下视光流测距换算的离地高度锁定下降 0.40 m 目标，按剩余距离减速、速度PI调节推力，高度和速度连续稳定后恢复悬停；仅在DETACH阶段下降超过1.50 m时中止。竖直速度取 PX4 里程计；高度反馈按启用项依次选择下视测距、融合高度或气压。允许阶段摇杆可微调横滚/俯仰：人工修正时减弱位置回拉、暂停积分；回中后平滑恢复。恢复交回还需本轮遥控反馈有效、微调消退和位置权重恢复。恢复后保持高度与 XY 闭环，允许受限遥控修正；高度控制范围为目标 ±10 cm，交回允许 ±15 cm，并同时满足速度、姿态与连续稳定条件；恢复稳定后，可通过测试台或 CH12 确认交回，最终以飞控 POSCTL 及控制权释放确认完成。</p></details>
 </section>
 <section class="panel wallOperations taskPanel" data-attachment-mode="wall" hidden aria-label="侧吸吸附与脱离操作">
 <div class="sectionHeading taskHeading"><h2>侧吸 / 吸附与脱离</h2><span class="badge">POSCTL 入口与交回</span></div>
@@ -84,7 +84,7 @@
 <div><label>恢复与交回</label><strong id="inclineRecovery">等待恢复反馈</strong></div>
 </div>
 <p id="inclineDiagnostic" class="muted taskDiagnostic" role="status">等待斜面节点反馈</p>
-<details class="taskDetails"><summary>斜面流程与操作说明</summary><p class="muted">相对解锁地面高度>0.10 m、前距≤1.80 m持续0.40秒等准入条件满足后低速接近，前距≤0.18 m开始慢速翻转；顶部测距≤6.5 cm时停止翻转与增推，接触稳定后进入 HOLD，保持姿态与推力。估计无效时继续接触搜索，以实际接触判据为准。</p><p class="muted">HOLD 时点击斜面脱离，受控回平并保持高度，恢复悬停稳定后请求交回 POSCTL；只有飞控实际确认、输出归属释放才显示交回完成。斜面使用独立参数，当前推力上限0.85。流程以实时控制节点反馈为准。</p></details>
+<details class="taskDetails"><summary>斜面流程与操作说明</summary><p class="muted">相对解锁地面高度>0.10 m、前距≤1.80 m持续0.40秒等准入条件满足后低速接近，前距≤0.18 m开始慢速翻转；俯仰达到稳定窗口后停止推进翻转和推力目标；收到新的有效顶部测距且读数小于 7.0 cm 时进入 HOLD，保持推力和机体 Z 轴方向。估计无效时继续接触搜索，以实际接触判据为准。</p><p class="muted">HOLD 时点击斜面脱离，受控回平并保持高度，恢复悬停稳定后请求交回 POSCTL；只有飞控实际确认、输出归属释放才显示交回完成。斜面使用独立参数，当前推力上限0.85。流程以实时控制节点反馈为准。</p></details>
 </section>
 </section>
 <p id="message" role="status" aria-live="polite">基础程序不会自动解锁或起飞。动作以控制节点反馈为准。</p>

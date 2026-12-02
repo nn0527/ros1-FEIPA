@@ -24,6 +24,10 @@
   <exec_depend>topic_tools</exec_depend>
   <exec_depend>rosbag</exec_depend>
   <exec_depend>roslib</exec_depend>
+  <exec_depend>rosgraph</exec_depend>
+  <exec_depend>rosgraph_msgs</exec_depend>
+  <exec_depend>rosnode</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
   <exec_depend>python3-rospkg</exec_depend>
   <!-- Optional at runtime: install python3-serial before enabling UART input. -->
   <exec_depend>python3-serial</exec_depend>

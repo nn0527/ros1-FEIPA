@@ -730,10 +730,10 @@ def _attachment_safety_cases():
     SCRIPT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
     SCRIPT_GROUPS = {
-        "attachment_output_mux_node": "outputs",
-        "ceiling_attachment_decision_node": "decisions",
-        "sensor_range_manager_node": "sensors",
-        "wall_perch_decision_node": "decisions",
+        "attachment_output_mux_node": "04outputs",
+        "ceiling_attachment_decision_node": "03decisions",
+        "sensor_range_manager_node": "01sensors",
+        "wall_perch_decision_node": "03decisions",
     }
 
 
@@ -2611,7 +2611,7 @@ def _candidate_latency_cases():
     from nav_msgs.msg import Odometry
     from px4_wall_ceiling_control.msg import AttachmentControlCandidate as Candidate, WallPerchStatus as Wall
 
-    _PATH = pathlib.Path(__file__).resolve().parents[1] / "scripts/outputs/attachment_output_mux_node.py"
+    _PATH = pathlib.Path(__file__).resolve().parents[1] / "scripts/04outputs/attachment_output_mux_node.py"
     _SPEC = importlib.util.spec_from_file_location("candidate_latency_mux", str(_PATH))
     _MODULE = importlib.util.module_from_spec(_SPEC)
     _SPEC.loader.exec_module(_MODULE)
@@ -4000,7 +4000,7 @@ def _detach_current_attitude_cases():
     from unittest import mock
     import rospy
     from px4_wall_ceiling_control.msg import WallPerchStatus
-    path=pathlib.Path(__file__).resolve().parents[1]/'scripts/decisions/wall_perch_decision_node.py'
+    path=pathlib.Path(__file__).resolve().parents[1]/'scripts/03decisions/wall_perch_decision_node.py'
     spec=importlib.util.spec_from_file_location('detach_current_attitude',path)
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
@@ -5965,7 +5965,7 @@ def _flight_handover_cases():
                 os.path.dirname(__file__),
                 "..",
                 "scripts",
-                "outputs",
+                "04outputs",
                 "attachment_output_mux_node.py",
             )
         )
@@ -8670,7 +8670,7 @@ def _hold_down_velocity_cases():
     import importlib.util,pathlib,unittest,math
     from unittest import mock
     from px4_wall_ceiling_control.msg import WallPerchStatus
-    path=pathlib.Path(__file__).resolve().parents[1]/'scripts/decisions/wall_perch_decision_node.py'
+    path=pathlib.Path(__file__).resolve().parents[1]/'scripts/03decisions/wall_perch_decision_node.py'
     spec=importlib.util.spec_from_file_location('hold_down_velocity',path)
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
@@ -8701,7 +8701,7 @@ def _hold_range_loss_cases():
     import rospy
     from px4_wall_ceiling_control.msg import WallPerchStatus
 
-    path = pathlib.Path(__file__).resolve().parents[1] / 'scripts/decisions/wall_perch_decision_node.py'
+    path = pathlib.Path(__file__).resolve().parents[1] / 'scripts/03decisions/wall_perch_decision_node.py'
     spec = importlib.util.spec_from_file_location('wall_hold_loss', path)
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
 
@@ -10742,7 +10742,7 @@ def _range_control_gain_cases():
 def _range_error_258_cases():
     import importlib.util,pathlib,unittest
     from types import SimpleNamespace
-    p=pathlib.Path(__file__).resolve().parents[1]/'scripts/decisions/wall_perch_decision_node.py'
+    p=pathlib.Path(__file__).resolve().parents[1]/'scripts/03decisions/wall_perch_decision_node.py'
     spec=importlib.util.spec_from_file_location('range258',p);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
     class Range258Test(unittest.TestCase):
      def setUp(self):
@@ -14307,7 +14307,7 @@ def _recovery_velocity_limits_cases():
     from unittest import mock
     import rospy
     from px4_wall_ceiling_control.msg import WallPerchStatus
-    p = pathlib.Path(__file__).resolve().parents[1] / "scripts/decisions/wall_perch_decision_node.py"
+    p = pathlib.Path(__file__).resolve().parents[1] / "scripts/03decisions/wall_perch_decision_node.py"
     spec = importlib.util.spec_from_file_location("wall_recovery_test", str(p))
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -14581,7 +14581,7 @@ def _sensor_error_reporting_cases():
 
     ROOT = pathlib.Path(__file__).resolve().parents[1]
     def load(name):
-        spec = importlib.util.spec_from_file_location(name, ROOT / 'scripts/sensors' / (name + '.py'))
+        spec = importlib.util.spec_from_file_location(name, ROOT / 'scripts/01sensors' / (name + '.py'))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
@@ -17486,7 +17486,7 @@ def _wall_sensor_fusion_cases():
         for name in ("WallPerchStatus", "WallSensorFusionStatus"):
             setattr(modules["px4_wall_ceiling_control.msg"], name, object)
         modules["rospy"].wait_for_service = mock.Mock()
-        path = os.path.join(os.path.dirname(__file__), "..", "scripts", "sensors", "wall_sensor_fusion_manager_node.py")
+        path = os.path.join(os.path.dirname(__file__), "..", "scripts", "01sensors", "wall_sensor_fusion_manager_node.py")
         spec = importlib.util.spec_from_file_location("isolated_wall_fusion_node", path)
         node = importlib.util.module_from_spec(spec)
         with mock.patch.dict(sys.modules, modules):
