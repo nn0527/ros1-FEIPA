@@ -988,6 +988,8 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
         if source == AttachmentControlCandidate.SOURCE_CEILING:
             if candidate is not None and candidate.phase_valid:
                 state = candidate.control_phase
+                if getattr(candidate, "ceiling_rc_assist_blocked", False) or state == CeilingAttachmentStatus.STATE_DETACH:
+                    return 0.0, 0.0
                 if self._ceiling_contact_envelope(candidate):
                     return contact, contact
             else:
@@ -1002,7 +1004,6 @@ class AttachmentOutputMuxNode(InclineApproachOutput, RCTakeoverOutput):
                     return contact, contact
             if state in (
                 CeilingAttachmentStatus.STATE_APPROACH,
-                CeilingAttachmentStatus.STATE_DETACH,
                 CeilingAttachmentStatus.STATE_RECOVERY_HOVER,
             ):
                 return free, free

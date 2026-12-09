@@ -1101,6 +1101,7 @@ def _ceiling_console_flow_cases():
 @lru_cache(maxsize=None)
 def _ceiling_detach_height_velocity_cases():
     """Current-entry descent, sample-gated PI and DETACH-only 1.5 m boundary."""
+    import math
     import unittest
     from unittest import mock
     import rospy
@@ -1242,6 +1243,27 @@ def _ceiling_detach_height_velocity_cases():
                 fx.setUp()
             fx.doCleanups()
 
+        def test_detach_flip_pitch_parameter_bounds_and_signs(self):
+            for valid_deg in (0., 1.5, -1.5, 5.0, -5.0):
+                fx = motion.CeilingMotionLifecycleTests()
+                fx.extra_params = {'~detach_flip_pitch_deg': valid_deg}
+                fx.setUp()
+                self.assertAlmostEqual(fx.n.motion_settings.detach_flip_pitch_deg, valid_deg)
+                fx.doCleanups()
+            for bad in (
+                {'~detach_flip_pitch_deg': 5.1},
+                {'~detach_flip_pitch_deg': -5.1},
+                {'~detach_flip_pitch_tolerance_deg': 0.},
+                {'~detach_flip_pitch_tolerance_deg': 6.0},
+                {'~detach_flip_timeout_s': 0.},
+                {'~detach_flip_timeout_s': 4.5, '~detach_timeout_s': 4.0},
+            ):
+                fx = motion.CeilingMotionLifecycleTests()
+                fx.extra_params = bad
+                with self.assertRaises(ValueError):
+                    fx.setUp()
+                fx.doCleanups()
+
         def applied(self,owner=1):
             target=AttitudeTarget(thrust=.47,orientation=Quaternion(w=1.))
             target.header.stamp=rospy.Time.now();self.n._on_ceiling_output(target)
@@ -1320,17 +1342,18 @@ def _ceiling_detach_height_velocity_cases():
 
         def test_entry_is_continuous_at_hold_thrust_and_then_slews_to_pi(self):
             self.n.surface_hold_thrust=.55
-            self.fx.feed(distance=.055)
+            self.fx.feed(distance=.055,tilt=math.radians(1.5))
             self.n.detach_requested=True
-            first=self.fx.feed(dt=.02,distance=.055)
+            first=self.fx.feed(dt=.02,distance=.055,tilt=math.radians(1.5))
             self.assertAlmostEqual(-first.thrust_body_z_normalized,.55)
             self.assertEqual(self.n.motion_controller.vertical_integral,0.)
             baseline=self.n.motion_controller.detach_transition_baseline
             previous=.55
-            for _ in range(15):
+            for i in range(15):
                 output=AttitudeTarget(thrust=previous,orientation=Quaternion(w=1.))
                 output.header.stamp=rospy.Time.now();self.n._on_ceiling_output(output)
-                status=self.fx.feed(dt=.02,distance=.055)
+                rem_pitch=math.radians(max(0., 1.5 - .15*(i+1)))
+                status=self.fx.feed(dt=.02,distance=.055,tilt=rem_pitch)
                 current=-status.thrust_body_z_normalized
                 self.assertLessEqual(current,previous+1e-6)
                 self.assertLessEqual(previous-current,.00401)
@@ -1340,7 +1363,7 @@ def _ceiling_detach_height_velocity_cases():
             self.assertEqual(status.target_vertical_speed_mps,0.)
             output=AttitudeTarget(thrust=previous,orientation=Quaternion(w=1.))
             output.header.stamp=rospy.Time.now();self.n._on_ceiling_output(output)
-            status=self.fx.feed(dt=.02,distance=.055)
+            status=self.fx.feed(dt=.02,distance=.055,tilt=0.)
             self.assertLess(status.target_vertical_speed_mps,0.)
             self.assertLessEqual(abs(-status.thrust_body_z_normalized-previous),.00401)
 
@@ -2809,11 +2832,11 @@ def _ceiling_motion_cases():
                 self.feed(distance=.055)
             self.assertEqual(self.n.state, S.STATE_SURFACE_HOLD)
 
-        def test_detach_captures_current_xy_once_and_keeps_vertical_baseline(self):
+        def test_detach_captures_current_xy_once_locks_level_and_restores_xy_in_recovery(self):
             self.hold()
-            # Model valid wheel travel using separate odometry samples.
+            # Model valid wheel travel with 1.5 deg ceiling contact pitch from 2.5 mm wheel stand height offset.
             for i in range(1, 11):
-                self.feed(distance=.055, x=.05*i, y=-.03*i)
+                self.feed(distance=.055, x=.05*i, y=-.03*i, tilt=math.radians(1.5))
             baseline = self.n.motion_controller.vertical_support
             yaw = self.n.motion_controller.yaw
             self.n.motion_controller.horizontal.integral = (.1, -.1)
@@ -2824,12 +2847,18 @@ def _ceiling_motion_cases():
             self.assertEqual(self.n.motion_controller.vertical_support, baseline)
             self.assertEqual(self.n.motion_controller.yaw, yaw)
             for _ in range(5):
-                self.feed(distance=.25, x=.55, y=-.30, vx=.12)
+                status = self.feed(distance=.25, x=.55, y=-.30, vx=.12, tilt=0.)
             self.assertEqual(self.n.motion_controller.xy, (.5, -.3))
-            self.assertLess(self.n.motion_controller.horizontal.acceleration[0], 0.)
+            self.assertEqual(self.n.motion_controller.horizontal.acceleration, (0., 0.))
+            r, p, y = euler_from_quaternion(tuple(getattr(status.attitude_setpoint, k) for k in 'xyzw'))
+            self.assertAlmostEqual(r, 0., places=6)
+            self.assertAlmostEqual(p, 0., places=6)
+            self.assertAlmostEqual(y, yaw, places=6)
             self.n._enter_state(S.STATE_RECOVERY_HOVER, rospy.Time.now(), 'safe separation')
             self.assertEqual(self.n.motion_controller.xy, (.5, -.3))
             self.assertEqual(self.n.motion_controller.vertical_support, baseline)
+            self.feed(distance=.60, x=.55, y=-.30, vx=.12, drop=.51)
+            self.assertLess(self.n.motion_controller.horizontal.acceleration[0], 0.)
 
         def test_detach_rejects_stale_or_invalid_xy_without_rebasing(self):
             for invalid in ('stale', 'nan', 'unready', 'fatal'):
@@ -3050,20 +3079,98 @@ def _ceiling_motion_cases():
             self.assertAlmostEqual(p, 0., places=5)
             self.assertAlmostEqual(y, math.radians(90.), places=5)
 
-        def test_early_detach_damps_velocity_within_contact_cone_before_clearance(self):
+        def test_early_detach_reverses_configured_ceiling_pitch_and_tracks_raw_release_clearance(self):
             self.hold()
+            self.feed(distance=.055, tilt=math.radians(1.5))
             self.n.detach_requested = True
-            status = self.feed(distance=.048, vx=.35)
+            status = self.feed(distance=.048, vx=.35, tilt=math.radians(1.5))
             self.assertEqual(self.n.state, S.STATE_DETACH)
             self.assertFalse(self.n.motion_contact_released)
-            q = tuple(getattr(status.attitude_setpoint, k) for k in 'xyzw')
-            axis = rotate_vector(q, (0., 0., 1.))
-            self.assertLess(axis[0], 0.)
-            self.assertLessEqual(math.degrees(math.acos(axis[2])), 5.+1e-5)
+            r, p, _ = euler_from_quaternion(tuple(getattr(status.attitude_setpoint, k) for k in 'xyzw'))
+            self.assertAlmostEqual(r, 0., places=6)
+            self.assertAlmostEqual(p, 0., places=6)
             # Raw top range crosses 6 cm without waiting for LPF lag.
             for _ in range(3):
-                status = self.feed(distance=.062, vx=.35)
+                status = self.feed(distance=.062, vx=.35, tilt=0.)
             self.assertTrue(self.n.motion_contact_released)
+            r, p, _ = euler_from_quaternion(tuple(getattr(status.attitude_setpoint, k) for k in 'xyzw'))
+            self.assertAlmostEqual(r, 0., places=6)
+            self.assertAlmostEqual(p, 0., places=6)
+
+        def test_detach_reverses_parameterized_ceiling_pitch_without_quintic_and_locks_descent(self):
+            self.hold()
+            # Default detach_flip_pitch_deg is 1.5 deg. Simulate 1.5 deg body pitch at yaw=32 deg on ceiling.
+            yaw = math.radians(32.)
+            for step_yaw in (8., 16., 24., 32.):
+                y_rad = math.radians(step_yaw)
+                # Body pitch = +1.5 deg, body roll = 0 deg -> world axis = (cos(y)*sin(1.5°), sin(y)*sin(1.5°), cos(1.5°)).
+                status = self.feed(distance=.055, yaw=y_rad)
+                q_body_pitch = attitude_from_axis_yaw(
+                    (math.cos(y_rad)*math.sin(math.radians(1.5)),
+                     math.sin(y_rad)*math.sin(math.radians(1.5)),
+                     math.cos(math.radians(1.5))), y_rad)
+                self.n.odom.pose.pose.orientation = Quaternion(*q_body_pitch)
+            self.assertEqual(self.n.state, S.STATE_SURFACE_HOLD)
+            self.n.detach_requested = True
+            # Enter DETACH with body pitch still at +1.5 deg: target immediately steps to 0 deg (no quintic), descent held.
+            self.clock += .05
+            now = rospy.Time.now()
+            self.n.odom.header.stamp = now
+            self.n._on_odom(self.n.odom)
+            entry = self.feed(dt=.02, distance=.055, yaw=yaw, vx=.20)
+            # Re-feed with +1.5 deg body pitch before flip completes.
+            self.n._enter_state(S.STATE_SURFACE_HOLD, rospy.Time.now(), 'reset hold')
+            self.n.odom.pose.pose.orientation = Quaternion(*q_body_pitch)
+            self.n._on_odom(self.n.odom)
+            self.n._enter_state(S.STATE_DETACH, rospy.Time.now(), 'detach requested')
+            entry = self.n._build_status(rospy.Time.now(), .02)
+            self.assertFalse(self.n.detach_level_ready)
+            self.assertEqual(entry.target_vertical_speed_mps, 0.)
+            r_cmd, p_cmd, y_cmd = euler_from_quaternion(tuple(getattr(entry.attitude_setpoint, k) for k in 'xyzw'))
+            self.assertAlmostEqual(r_cmd, 0., places=6)
+            self.assertAlmostEqual(p_cmd, 0., places=6)
+            self.assertAlmostEqual(y_cmd, yaw, places=6)
+            # Also verify relative flip on sloped ceiling (+2.1 deg attached - 1.5 deg flip = +0.6 deg locked target).
+            q_sloped = attitude_from_axis_yaw(
+                (math.cos(yaw)*math.sin(math.radians(2.1)),
+                 math.sin(yaw)*math.sin(math.radians(2.1)),
+                 math.cos(math.radians(2.1))), yaw)
+            self.n.odom.pose.pose.orientation = Quaternion(*q_sloped)
+            self.n._on_odom(self.n.odom)
+            self.n._init_detach_leveling(rospy.Time.now())
+            self.assertAlmostEqual(math.degrees(self.n.detach_target_pitch_rad), .6, places=4)
+            # Reset to horizontal ceiling (+1.5 deg -> 0.0 deg): while measured pitch is 1.1 deg (> 0.5 deg tol), hold descent.
+            self.n.odom.pose.pose.orientation = Quaternion(*q_body_pitch)
+            self.n._on_odom(self.n.odom)
+            self.n._init_detach_leveling(rospy.Time.now())
+            waiting = self.feed(dt=.15, distance=.055, tilt=math.radians(1.3), yaw=yaw, vx=.20)
+            self.assertFalse(self.n.detach_level_ready)
+            self.assertEqual(waiting.target_vertical_speed_mps, 0.)
+            # Once measured pitch enters +-0.5 deg around 0 deg, detach_level_ready latches and locked-attitude descent begins.
+            descending = self.feed(dt=.05, distance=.08, drop=.02, tilt=math.radians(.3), yaw=yaw, x=.20, vx=.25)
+            self.assertTrue(self.n.detach_level_ready)
+            self.assertFalse(self.n.detach_level_timed_out)
+            self.assertLess(descending.target_vertical_speed_mps, 0.)
+            r_lock, p_lock, y_lock = euler_from_quaternion(tuple(getattr(descending.attitude_setpoint, k) for k in 'xyzw'))
+            self.assertAlmostEqual(r_lock, 0., places=6)
+            self.assertAlmostEqual(p_lock, 0., places=6)
+            self.assertAlmostEqual(y_lock, yaw, places=6)
+
+        def test_detach_pitch_flip_short_timeout_fallback_unlocks_descent(self):
+            self.hold()
+            self.n.detach_requested = True
+            self.feed(dt=.05, distance=.055, tilt=math.radians(1.5))
+            for _ in range(7):
+                status = self.feed(dt=.10, distance=.055, tilt=math.radians(1.4))
+                self.assertFalse(self.n.detach_level_ready)
+                self.assertEqual(status.target_vertical_speed_mps, 0.)
+            fallback = self.feed(dt=.10, distance=.055, tilt=math.radians(1.4))
+            self.assertTrue(self.n.detach_level_ready)
+            self.assertTrue(self.n.detach_level_timed_out)
+            self.assertLess(fallback.target_vertical_speed_mps, 0.)
+            r, p, _ = euler_from_quaternion(tuple(getattr(fallback.attitude_setpoint, k) for k in 'xyzw'))
+            self.assertAlmostEqual(r, 0., places=6)
+            self.assertAlmostEqual(p, 0., places=6)
 
         def test_hold_wheel_turn_keeps_contact_loss_protection(self):
             self.hold()
@@ -3433,7 +3540,7 @@ def _ceiling_rc_assist_cases():
             return now
 
         def test_ceiling_phases_bound_both_axes_and_ignore_yaw(self):
-            for state, bound in ((Ceiling.STATE_APPROACH, 5), (Ceiling.STATE_DETACH, 5),
+            for state, bound in ((Ceiling.STATE_APPROACH, 5), (Ceiling.STATE_DETACH, 0),
                                  (Ceiling.STATE_RECOVERY_HOVER, 5),
                                  (Ceiling.STATE_ATTACH_CONTROL, 2), (Ceiling.STATE_SURFACE_HOLD, 2),
                                  (Ceiling.STATE_NORMAL_FLIGHT, 0), (Ceiling.STATE_CEILING_ARMED, 0),
@@ -3760,23 +3867,30 @@ def _ceiling_rc_coordination_cases():
             self.assertEqual(self.n.motion_controller.xy, (.26, .13))
             self.assertFalse(status.recovery_ready)
 
-        def test_detach_allows_contact_bounded_trim_on_release_then_opens_free_envelope(self):
+        def test_detach_blocks_rc_trim_throughout_descent_and_restores_in_recovery(self):
             self.n.rc_manual_coordination_enabled = False
             self.fx.hold(); self.n.detach_requested = True
             status = self.fx.feed(distance=.055)
             early = self.n._build_control_candidate(status)
             self.assertFalse(self.n.motion_contact_released)
-            self.assertFalse(early.ceiling_rc_assist_blocked)
+            self.assertTrue(early.ceiling_rc_assist_blocked)
+            self.assertFalse(early.horizontal_velocity_active)
             self.assertTrue(early.ceiling_contact_envelope)
             mux, mux_now = rc_fixtures.CeilingRcAssistTest().fixture()
-            self.assertEqual(mux._rc_limits(mux_now, C.SOURCE_CEILING, early),
-                             (math.radians(mux.rc_contact_max_angle_deg),)*2)
+            self.assertEqual(mux._rc_limits(mux_now, C.SOURCE_CEILING, early), (0.0, 0.0))
             for _ in range(5): status = self.fx.feed(distance=.15, drop=.1)
             released = self.n._build_control_candidate(status)
             self.assertTrue(self.n.motion_contact_released)
-            self.assertFalse(released.ceiling_rc_assist_blocked)
+            self.assertTrue(released.ceiling_rc_assist_blocked)
+            self.assertFalse(released.horizontal_velocity_active)
             self.assertFalse(released.ceiling_contact_envelope)
-            self.assertEqual(mux._rc_limits(mux_now, C.SOURCE_CEILING, released),
+            self.assertEqual(mux._rc_limits(mux_now, C.SOURCE_CEILING, released), (0.0, 0.0))
+            status = self.fx.feed(distance=.60, drop=.51)
+            self.assertEqual(self.n.state, S.STATE_RECOVERY_HOVER)
+            recovery = self.n._build_control_candidate(status)
+            self.assertFalse(recovery.ceiling_rc_assist_blocked)
+            self.assertTrue(recovery.horizontal_velocity_active)
+            self.assertEqual(mux._rc_limits(mux_now, C.SOURCE_CEILING, recovery),
                              (math.radians(mux.rc_free_max_angle_deg),)*2)
 
         def test_abort_blocks_trim_and_retains_existing_fault_support(self):

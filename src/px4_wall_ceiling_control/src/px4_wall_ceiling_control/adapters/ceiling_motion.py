@@ -12,7 +12,9 @@ from mavros_msgs.msg import AttitudeTarget, EstimatorStatus, OpticalFlowRad, Mav
 from px4_wall_ceiling_control.adapters.odometry import linear_velocity_parent_frame, odometry_is_finite
 from px4_wall_ceiling_control.domain.ceiling_motion import CeilingMotionController, CeilingMotionSettings
 from px4_wall_ceiling_control.domain.flow_timestamps import FlowTimestampGuard
-from px4_wall_ceiling_control.domain.geometry import euler_from_quaternion, rotate_vector, follow_rotation_about_body_z
+from px4_wall_ceiling_control.domain.geometry import (
+    euler_from_quaternion, rotate_vector, follow_rotation_about_body_z, quaternion_normalize,
+)
 from px4_wall_ceiling_control.domain.horizontal_equilibrium import HorizontalEquilibrium
 from px4_wall_ceiling_control.domain.recovery_attitude_limits import attitude_from_axis_yaw
 from px4_wall_ceiling_control.domain.sample_hold import held_samples, record_hold_sample
@@ -47,6 +49,8 @@ class CeilingMotionMixin:
         self.motion_settings = CeilingMotionSettings.read(rospy.get_param)
         if self.motion_settings.detach_brake_speed_mps < self.detach_down_speed_mps:
             raise ValueError('detach_brake_speed_mps must be >= detach_down_speed_mps')
+        if self.motion_settings.detach_flip_timeout_s >= self.detach_timeout_s:
+            raise ValueError('detach_flip_timeout_s must be < detach_timeout_s')
         self.motion_controller = CeilingMotionController(self.motion_settings)
         self.motion_equilibrium = HorizontalEquilibrium(
             window=self.motion_settings.motion_equilibrium_window_s,
@@ -80,6 +84,11 @@ class CeilingMotionMixin:
         self.motion_contact_released = False
         self.motion_release_since = self.motion_release_last = None
         self.motion_release_stamp = None
+        self.detach_level_ready = False
+        self.detach_level_timed_out = False
+        self.detach_locked_yaw = 0.
+        self.detach_target_pitch_rad = 0.
+        self.detach_locked_q = (0., 0., 0., 1.)
         self.motion_recovery_height = None
         self.motion_attempt = 0
         self.motion_id = ''
@@ -192,7 +201,7 @@ class CeilingMotionMixin:
         self.motion_rc_active = bool(self.motion_rc_ready and (message.stick_active
             or max(abs(message.roll_trim_rad), abs(message.pitch_trim_rad))
                > math.radians(self.motion_settings.rc_manual_zero_deg)))
-        allowed = self.state in (S.STATE_APPROACH, S.STATE_DETACH, S.STATE_RECOVERY_HOVER)
+        allowed = self.state in (S.STATE_APPROACH, S.STATE_RECOVERY_HOVER)
         target = (self.motion_settings.rc_manual_position_weight
                   if allowed and self.motion_rc_active and not self.motion_paused
                   and self.motion_drift < self.motion_settings.horizontal_drift_warn_m else 1.)
@@ -511,6 +520,9 @@ class CeilingMotionMixin:
         self.motion_recovery_xy_adjusting = False
         self.motion_recovery_lock_time = rospy.Time(0)
         self.motion_recovery_since = self.motion_recovery_last = None
+        if new_state != S.STATE_DETACH:
+            self.detach_level_ready = False
+            self.detach_level_timed_out = False
         if new_state == S.STATE_DETACH:
             if (self.motion_controller.xy is not None and self.motion_ready
                     and not self.motion_fatal and self._odom_fresh(now)
@@ -522,6 +534,7 @@ class CeilingMotionMixin:
                 self.motion_controller.horizontal.reset()
             else:
                 self.motion_fatal = self.motion_fatal or 'detach XY reference unavailable: abort instead of returning to takeover point'
+            self._init_detach_leveling(now)
             if self.detach_height_velocity_enabled and self.motion_controller.vertical_support is not None:
                 entry = self.last_control_thrust
                 output = self.motion_output
@@ -532,8 +545,8 @@ class CeilingMotionMixin:
                     entry = output.thrust
                 if entry is None or not math.isfinite(entry):
                     entry = self._surface_hold_thrust()
-                axis_z = max(.80, rotate_vector(tuple(getattr(self.q_hover,k) for k in 'xyzw'), (0.,0.,1.))[2])
-                baseline = clamp(self.motion_controller.vertical_support/axis_z, self.detach_min_thrust, self.max_thrust)
+                axis_z = max(.80, rotate_vector(self.detach_locked_q, (0., 0., 1.))[2])
+                baseline = clamp(self.motion_controller.vertical_support / axis_z, self.detach_min_thrust, self.max_thrust)
                 self.motion_controller.begin_detach_transition(clamp(entry,self.detach_min_thrust,self.max_thrust),baseline)
                 self.motion_detach_transition_tick = now
                 self.motion_controller.vz_target = 0.
@@ -568,6 +581,55 @@ class CeilingMotionMixin:
             self.motion_fatal = ''
             self.motion_paused = False
             self.motion_loss_at = self.motion_pause_at = None
+
+    # 脱离翻转初始化：基于当前贴顶姿态反向翻转预留参数角，直接生成目标锁定姿态（无需五次插值）
+    def _init_detach_leveling(self, now):
+        odom_valid = (self._odom_fresh(now) and self.odom is not None and odometry_is_finite(self.odom))
+        odom_q = (quaternion_normalize(tuple(getattr(self.odom.pose.pose.orientation, k) for k in 'xyzw'))
+                  if odom_valid else None)
+        hover_q = quaternion_normalize(tuple(getattr(self.q_hover, k) for k in 'xyzw'))
+        _, attached_pitch, hover_yaw = euler_from_quaternion(hover_q)
+        yaw_entry = self.motion_controller.yaw if self.motion_controller.xy is not None else hover_yaw
+        if odom_q is not None:
+            _, attached_pitch, yaw_entry = euler_from_quaternion(odom_q)
+            if self.motion_controller.xy is not None:
+                self.q_hover = Quaternion(*self.motion_controller.follow_heading(yaw_entry))
+            else:
+                self.motion_controller.yaw = yaw_entry
+        self.detach_locked_yaw = yaw_entry
+        self.detach_locked_q, self.detach_target_pitch_rad = self.motion_controller.detach_locked_attitude(
+            attached_pitch, yaw_entry
+        )
+        self.detach_level_ready = abs(self.motion_settings.detach_flip_pitch_deg) <= 1e-9
+        self.detach_level_timed_out = False
+
+    # 脱离翻转到位确认：等待反向翻转角速度过渡及实测俯仰到达目标容差（含短超时兜底）后再启动下降
+    def _update_detach_leveling(self, now):
+        if self.state != S.STATE_DETACH or self.detach_level_ready:
+            return self.detach_level_ready
+        s = self.motion_settings
+        age = self._state_age_s(now)
+        min_flip_s = abs(s.detach_flip_pitch_deg) / s.attitude_tilt_slew_deg_s
+        if age + 1e-9 < min_flip_s:
+            return False
+        pitch_ok = False
+        if self._odom_fresh(now) and self.odom is not None and odometry_is_finite(self.odom):
+            q = self.odom.pose.pose.orientation
+            _roll, pitch, _yaw = euler_from_quaternion((q.x, q.y, q.z, q.w))
+            pitch_ok = (abs(math.degrees(pitch - self.detach_target_pitch_rad))
+                        <= s.detach_flip_pitch_tolerance_deg + 1e-6)
+        if pitch_ok:
+            self.detach_level_ready = True
+            return True
+        if age + 1e-9 >= max(min_flip_s, s.detach_flip_timeout_s):
+            self.detach_level_ready = True
+            self.detach_level_timed_out = True
+            rospy.logwarn(
+                "ceiling detach pitch flip timed out after %.2fs; locking target attitude and starting descent",
+                age,
+            )
+            return True
+        return False
 
     # 释放条件：判断是否可结束当前吸顶运动控制
     def _motion_release_ready(self, now):
@@ -654,10 +716,12 @@ class CeilingMotionMixin:
             return
         free = self.state in (S.STATE_CEILING_ARMED, S.STATE_APPROACH, S.STATE_RECOVERY_HOVER, S.STATE_ABORT) and not (self.state == S.STATE_ABORT and self._landing_abort())
         detach_contact = False
+        q = tuple(getattr(self.q_hover, k) for k in 'xyzw')
         if self.state == S.STATE_DETACH:
             released = self._motion_release_ready(now)
             detach_contact = not released
-        q = tuple(getattr(self.q_hover, k) for k in 'xyzw')
+            self._update_detach_leveling(now)
+            q = self.detach_locked_q
         velocity = linear_velocity_parent_frame(self.odom, self.odom_twist_in_child_frame)
         if free and self.motion_ready and not self.motion_fatal:
             p = self.odom.pose.pose.position
@@ -705,10 +769,14 @@ class CeilingMotionMixin:
                     desired_vz = min(desired_vz, -min(s.detach_min_down_speed_mps, self.detach_down_speed_mps))
         if self.motion_paused or not self.motion_ready or self.motion_fatal or self.state == S.STATE_ABORT:
             desired_vz = 0.
-        if (self.state == S.STATE_DETACH and controller.detach_transition_active
-                and controller.detach_transition_elapsed < s.detach_thrust_transition_s-1e-9):
+        if (self.state == S.STATE_DETACH and (
+                not self.detach_level_ready
+                or (controller.detach_transition_active
+                    and controller.detach_transition_elapsed < s.detach_thrust_transition_s-1e-9))):
             desired_vz = 0.
             controller.vz_target = 0.
+            if not self.detach_level_ready:
+                controller.vertical_integral = 0.
         if self.state in (S.STATE_ATTACH_CONTROL, S.STATE_SURFACE_HOLD):
             controller.vz_target = 0.
         flow_glitch = bool(self._flow_height_enabled() and getattr(self, 'flow_height_glitch_active', False))
@@ -746,7 +814,7 @@ class CeilingMotionMixin:
                 if not active or self.motion_vertical_sample is None or self.motion_vertical_output is None or sample_dt > 0.:
                     self.motion_vertical_sample = sample
                     self.motion_vertical_output = output.header.stamp if active else None
-                if controller.detach_transition_active or braking or flow_glitch:
+                if controller.detach_transition_active or not self.detach_level_ready or braking or flow_glitch:
                     sample_dt = 0.
                 thrust = controller.vertical_pi(vz_feedback, axis_z, self.detach_min_thrust,
                     detach_thrust_max, sample_dt)
@@ -765,6 +833,13 @@ class CeilingMotionMixin:
                 -clamp(thrust, self.detach_min_thrust, detach_thrust_max))
             status.attitude_setpoint = Quaternion(*q)
             status.attitude_setpoint_valid = True
+        if self.state == S.STATE_DETACH:
+            if not self.detach_level_ready:
+                status.reason += '; 脱离前置反向翻转补偿中(补偿角%.2f°)，暂不下降' % s.detach_flip_pitch_deg
+            elif self.detach_level_timed_out:
+                status.reason += '; 脱离前置翻转超时兜底，已锁定目标姿态下降'
+            else:
+                status.reason += '; 脱离俯仰翻转补偿到位，锁定姿态下降'
         if flow_glitch:
             status.reason += '; 光流测距毛刺剔除中，保持上一有效高度'
         if braking:
@@ -774,7 +849,7 @@ class CeilingMotionMixin:
         if locked:
             status.reason += ('; 恢复确认已锁存，XY闭环与高度范围保持继续；'
                               + ('等待CH12确认交回POSCTL' if status.recovery_ready else '实时稳定条件未满足，暂不可交回POSCTL'))
-        elif self.rc_manual_coordination_enabled:
+        elif self.rc_manual_coordination_enabled and self.state != S.STATE_DETACH:
             status.reason += ('; 遥控修正中：暂停水平积分，位置回拉权重%.2f' % self.motion_rc_weight
                               if self.motion_rc_active else '; 位置回拉平滑恢复中'
                               if self.motion_rc_weight < 1.-1e-9 else '; 等待本轮遥控修正反馈'

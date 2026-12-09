@@ -114,11 +114,15 @@
   <param name="/ceiling_attachment_decision_node/detach_baro_height_enabled" value="false" />
   <param name="/flight_mode_manager_node/ceiling_height_handover_enabled" value="true" />
 
-  <!-- 离顶下降、推力过渡、稳定判定和恢复悬停。 -->
+  <!-- 离顶俯仰翻转补偿（预留贴顶俯仰角，默认 1.5°，上限 ±5°）、锁定姿态下降、推力过渡与恢复悬停。 -->
+  <arg name="ceiling_detach_flip_pitch_deg" default="1.5" />
   <param name="/ceiling_attachment_decision_node/detach_drop_m" value="0.40" />
   <param name="/ceiling_attachment_decision_node/detach_height_velocity_enabled" value="true" />
   <param name="/ceiling_attachment_decision_node/detach_thrust_transition_s" value="0.30" />
   <param name="/ceiling_attachment_decision_node/detach_thrust_handover_slew_per_s" value="0.20" />
+  <param name="/ceiling_attachment_decision_node/detach_flip_pitch_deg" value="$(arg ceiling_detach_flip_pitch_deg)" />
+  <param name="/ceiling_attachment_decision_node/detach_flip_pitch_tolerance_deg" value="0.5" />
+  <param name="/ceiling_attachment_decision_node/detach_flip_timeout_s" value="0.8" />
   <param name="/ceiling_attachment_decision_node/detach_max_drop_m" value="1.50" />
   <param name="/ceiling_attachment_decision_node/detach_height_tolerance_m" value="0.05" />
   <param name="/ceiling_attachment_decision_node/detach_height_hold_s" value="0.30" />

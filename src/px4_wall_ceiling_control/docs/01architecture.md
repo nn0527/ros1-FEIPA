@@ -63,6 +63,8 @@ FSM/controller/setpoint-mux 链路已从本包移除，仅保留在 git 历史�
 
 `/sensor/wall/range`、`/sensor/wall/top_range` 和 `/sensor/selected_source` 均为已废弃的话题别名。
 
+字段类型、枚举和存储关系见[数据字典](08data_dictionary.md)。
+
 ## 4. 安全约束
 
 1. 统一运行时由 `attachment_output_mux_node` 独立发布 MAVROS 设定值。

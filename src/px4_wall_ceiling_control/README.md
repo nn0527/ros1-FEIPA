@@ -87,4 +87,5 @@ docker exec ros1_noetic bash -lc 'source /opt/ros/noetic/setup.bash && cd /root/
 | [04incline.md](docs/04incline.md) | 斜面吸附全过程，查低速接近、接触、保持、回平和交回。 |
 | [05behaviors.md](docs/05behaviors.md) | 分支行为，深入查脱离制动、恢复和异常处理。 |
 | [01architecture.md](docs/01architecture.md) | 系统架构，查节点、话题、坐标系和控制权的关系。 |
+| [08data_dictionary.md](docs/08data_dictionary.md) | 数据关系与字段字典，查 ROS 消息、网页配置和飞行日志字段。 |
 | [records/](docs/records/) | 历史验证，查当时的试验结果和待验证事项。 |

@@ -57,6 +57,9 @@ class CeilingMotionSettings:
     detach_integral_limit: float = .12
     detach_thrust_transition_s: float = .30
     detach_thrust_handover_slew_per_s: float = .20
+    detach_flip_pitch_deg: float = 1.5
+    detach_flip_pitch_tolerance_deg: float = .50
+    detach_flip_timeout_s: float = .80
     vertical_target_acceleration_mps2: float = .15
     detach_min_down_speed_mps: float = .05
     recovery_height_kp: float = .50
@@ -80,8 +83,10 @@ class CeilingMotionSettings:
 
     # 默认值调整：完成参数对象创建后的设置
     def __post_init__(self):
-        if any(not math.isfinite(getattr(self, f.name)) or getattr(self, f.name) <= 0
-               for f in fields(self) if f.name != 'motion_flow_future_tolerance_s'):
+        if any(not math.isfinite(getattr(self, f.name))
+               or (f.name not in ('motion_flow_future_tolerance_s', 'detach_flip_pitch_deg')
+                   and getattr(self, f.name) <= 0)
+               for f in fields(self)):
             raise ValueError('ceiling motion parameters must be finite and positive')
         if (not 0 < self.rc_manual_position_weight <= 1.
                 or not 0 <= self.motion_flow_future_tolerance_s <= .10
@@ -96,7 +101,10 @@ class CeilingMotionSettings:
                 or self.motion_equilibrium_max_spread_deg > 5.
                 or self.horizontal_max_speed_mps > .30
                 or self.recovery_max_tilt_deg > self.actual_tilt_pause_deg
-                or self.recovery_stable_time_s >= self.recovery_timeout_s):
+                or self.recovery_stable_time_s >= self.recovery_timeout_s
+                or abs(self.detach_flip_pitch_deg) > min(5., self.contact_max_tilt_deg)
+                or not 0 < self.detach_flip_pitch_tolerance_deg <= self.contact_max_tilt_deg
+                or not 0 < self.detach_flip_timeout_s <= 5.):
             raise ValueError('invalid ceiling motion envelope/hysteresis')
 
 
@@ -207,6 +215,17 @@ class CeilingMotionController:
         self.yaw = yaw
         self.axis = (c * ax0 - s * ay0, s * ax0 + c * ay0, az0)
         return attitude_from_axis_yaw(self.axis, yaw)
+
+    # 脱离翻转目标姿态：基于当前贴顶俯仰角反向翻转预留补偿角（去掉五次插值，直接生成锁定姿态）
+    def detach_locked_attitude(self, attached_pitch_rad, yaw_rad):
+        from px4_wall_ceiling_control.domain.geometry import clamp, hover_and_pitched_quaternions
+        max_tilt_rad = math.radians(min(5., self.settings.contact_max_tilt_deg))
+        target_pitch = clamp(
+            attached_pitch_rad - math.radians(self.settings.detach_flip_pitch_deg),
+            -max_tilt_rad,
+            max_tilt_rad,
+        )
+        return hover_and_pitched_quaternions(yaw_rad, target_pitch)[1], target_pitch
 
     # 水平偏移：根据位置反馈判断离基准有多远
     def drift(self, xy):

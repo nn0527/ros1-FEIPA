@@ -85,6 +85,8 @@ rostopic hz /sensor/front/range
 
 记录范围仅限本项目 ROS 程序及其可接收的信号；不收集机身参数，不要求测试模板。
 
+CSV 列、会话元数据及配置字段见[数据字典](08data_dictionary.md)。
+
 ### 操作者只做三件事
 
 1. 更新代码后按原方式构建、加载环境。
@@ -104,7 +106,7 @@ rostopic hz /sensor/front/range
 | `events.log` | 状态/故障原因、PX4 模式、控制权归属、飞行阶段、ROS 警告与错误 |
 | `signals.csv` | 约 10 Hz 快照：实测/目标姿态、角速度、位置与竖直速度、推力、测距、数据年龄、估计器状态 |
 | `flight_*.bag` | 原始话题，保留原发布频率，用于重建消息顺序与波形 |
-| `ros_logs/` | 每 2 秒复制的 roslaunch 日志，含节点 stdout/stderr 与堆栈 |
+| `ros_logs/` | 每 30 秒增量检查并复制的 roslaunch 日志，含节点 stdout/stderr 与堆栈 |
 | `ros_parameters.json` | 启动时的实际 ROS 参数 |
 | `package_snapshot.zip`、`source_sha256.json` | 运行版本与校验值 |
 | `session.json`、`recorder.log` | 会话结果、原日志位置、录制链路诊断 |

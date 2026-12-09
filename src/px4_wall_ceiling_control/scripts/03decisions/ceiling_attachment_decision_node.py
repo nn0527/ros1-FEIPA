@@ -1201,6 +1201,8 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
 
     # 离顶推力：根据目标下降速度和实际升降速度计算推力，限制离顶时的推力范围。
     def _detach_thrust(self, dt):
+        if not getattr(self, "detach_level_ready", True):
+            return -self.hover_thrust
         z = self._height_feedback(rospy.Time.now())
         if z is None or self.detach_start_height_m is None:
             return -self.hover_thrust
@@ -1420,7 +1422,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         candidate.ceiling_abort_land_requested = status.abort_land_requested
         candidate.ceiling_rc_assist_blocked = bool(
             status.state in (CeilingAttachmentStatus.STATE_NORMAL_FLIGHT, CeilingAttachmentStatus.STATE_CEILING_ARMED,
-                             CeilingAttachmentStatus.STATE_ABORT)
+                             CeilingAttachmentStatus.STATE_DETACH, CeilingAttachmentStatus.STATE_ABORT)
             or not self.motion_ready or self.motion_fatal)
         candidate.ceiling_contact_envelope = bool(
             status.state in (CeilingAttachmentStatus.STATE_ATTACH_CONTROL, CeilingAttachmentStatus.STATE_SURFACE_HOLD)
@@ -1444,7 +1446,9 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         candidate.maneuver_id = self.motion_id
         candidate.control_sequence = self.motion_sequence
         candidate.horizontal_velocity_enabled = True
-        candidate.horizontal_velocity_active = self.motion_ready
+        candidate.horizontal_velocity_active = bool(
+            self.motion_ready and status.state != CeilingAttachmentStatus.STATE_DETACH
+        )
         candidate.approach_paused = self.motion_paused
         candidate.valid = bool(
             status.candidate_valid
