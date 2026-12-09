@@ -16027,7 +16027,7 @@ def _wall_console_cases():
 
         def test_ceiling_request_can_wait_outside_one_metre(self):
             self.ceiling_ready()
-            self.state.update("runtime", {"enabled": True, "ceiling_enabled": True, "ceiling_distance_gate_enabled": True, "ceiling_activation_distance_m": 1.0})
+            self.state.update("runtime", {"enabled": True, "ceiling_enabled": True, "ceiling_distance_gate_enabled": True})
             self.state.update("ceiling", {"range_m": 2.0})
             self.assertTrue(self.state.snapshot()["can_ceiling"])
         def test_latched_front_mask_blocks_wall_but_allows_ceiling(self):
@@ -16043,11 +16043,10 @@ def _wall_console_cases():
             self.state.update("health", {"ceiling_valid": False})
             self.assertFalse(self.state.snapshot()["can_ceiling"])
 
-        def test_ceiling_stale_kill_and_distance_gate_block(self):
+        def test_ceiling_stale_and_kill_block_without_legacy_distance_limit(self):
             self.ceiling_ready()
-            self.state.update("ceiling", {"range_m": .5})
-            self.assertFalse(self.state.snapshot()["can_ceiling"])
-            self.state.update("ceiling", {"range_m": .4})
+            self.state.update("ceiling", {"range_m": 2.0})
+            self.assertTrue(self.state.snapshot()["can_ceiling"])
             self.state.update("kill", {"valid": True, "active": True})
             self.assertFalse(self.state.snapshot()["can_ceiling"])
             self.ceiling_ready();self.now += 2
