@@ -121,6 +121,8 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         self.hold_require_explicit_detach = bool(rospy.get_param("~hold_require_explicit_detach", False))
         self.hold_timed_out = False
         self.abort_land_on_fault = bool(rospy.get_param('~abort_land_on_fault', False))
+        self.detach_auto_land = bool(rospy.get_param('~detach_auto_land', False))
+        self.detach_auto_land_triggered = False
         self.abort_maneuver_id = ''
         self.abort_from_contact = False
         self.hold_elapsed_at_abort = 0.
@@ -586,6 +588,7 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
         self.last_reason = reason
         if new_state in (CeilingAttachmentStatus.STATE_NORMAL_FLIGHT, CeilingAttachmentStatus.STATE_SURFACE_HOLD):
             self.hold_timed_out = False
+            self.detach_auto_land_triggered = False
             self.abort_maneuver_id = ''
             self.abort_from_contact = False
             self.hold_elapsed_at_abort = 0.
@@ -903,7 +906,9 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
     # 故障降落分支：判断当前中止状态是否需要走降落流程。
     def _landing_abort(self):
         return (self.state == CeilingAttachmentStatus.STATE_ABORT
-                and (getattr(self, "hold_timed_out", False) or getattr(self, "abort_land_on_fault", False)))
+                and (getattr(self, "hold_timed_out", False)
+                     or getattr(self, "abort_land_on_fault", False)
+                     or getattr(self, "detach_auto_land_triggered", False)))
 
     # 吸顶控制权：检查本轮申请之后，输出节点是否刚刚确认由吸顶节点控制。
     def _ceiling_owner_confirmed(self, now):
@@ -1012,6 +1017,14 @@ class CeilingAttachmentDecisionNode(CeilingMotionMixin):
                               "顶吸保持阶段指令反馈失效：ABORT，请求PX4 AUTO.LAND")
             return
         if attached_state and (self.detach_requested or not mode_requested):
+            if getattr(self, "detach_auto_land", False):
+                self.detach_auto_land_triggered = True
+                self._enter_state(
+                    CeilingAttachmentStatus.STATE_ABORT,
+                    now,
+                    "detach requested; requesting PX4 AUTO.LAND",
+                )
+                return
             self._enter_state(CeilingAttachmentStatus.STATE_DETACH, now, "detach requested or ceiling mode released")
         elif contact_fault:
             self.fault_count += 1
