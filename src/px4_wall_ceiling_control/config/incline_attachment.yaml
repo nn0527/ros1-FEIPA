@@ -14,7 +14,7 @@ incline_attachment:
   flip_thrust_max: 0.85
   front_ready_distance_m: 1.80
   front_ready_hold_s: 0.40
-  flip_trigger_distance_m: 0.18
+  flip_trigger_distance_m: 0.25
   top_contact_distance_m: 0.070
   horizontal_approach_speed_mps: 0.10
   approach_timeout_s: 20.0
@@ -37,10 +37,10 @@ incline_attachment:
   flip_still_min_pitch_error_deg: 8.0
 
   # 翻转期间的高度支撑与增推。接管推力提供前馈，入口增推与 PD 修正共用限幅。
-  flip_thrust_ramp_per_s: 0.03
+  flip_thrust_ramp_per_s: 0.06
   flip_support_height_kp: 0.30
   flip_support_velocity_kp: 0.30
-  flip_support_correction_max: 0.08
+  flip_support_correction_max: 0.10
   flip_support_slew_per_s: 0.20
   flip_entry_boost: 0.04
   flip_entry_boost_rise_s: 0.40
@@ -54,6 +54,9 @@ incline_attachment:
   hold_entry_blend_s: 0.50
   hold_contact_loss_margin_m: 0.015
   hold_contact_loss_hold_s: 0.30
+
+  # 斜面收到脱离请求后是否直接请求 PX4 AUTO.LAND 自动降落（跳过 RETURN/RECOVER）
+  detach_auto_land: true
 
   # 脱离回平与末端制动。跟踪误差限制继续扩大目标偏差；实测偏航另有独立中止阈值。
   # 此处回平完成阈值与共享的 RECOVER 准入及 POSCTL 交回判据分开。

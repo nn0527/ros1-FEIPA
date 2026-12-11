@@ -59,6 +59,7 @@ class InclineSettings:
     hold_entry_blend_s: float = .50
     hold_contact_loss_margin_m: float = .015
     hold_contact_loss_hold_s: float = .30
+    detach_auto_land: bool = False
     detach_max_rate_deg_s: float = 30.
     detach_max_accel_deg_s2: float = 30.
     detach_max_tracking_error_deg: float = 11.
@@ -89,8 +90,10 @@ class InclineSettings:
     def error(self, global_cap):
         if type(self.enabled) is not bool:
             return 'incline enabled must be boolean'
+        if type(self.detach_auto_land) is not bool:
+            return 'incline detach_auto_land must be boolean'
         for key in self.__dataclass_fields__:
-            if key == 'enabled':
+            if key in ('enabled', 'detach_auto_land'):
                 continue
             value = getattr(self, key)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -117,7 +120,7 @@ class InclineSettings:
             return 'incline flip rate/tracking exceeds initial envelope'
         if self.flip_still_min_pitch_error_deg >= self.flip_abort_pitch_error_deg:
             return 'incline still-pitch gate must be below pitch abort threshold'
-        if (self.flip_thrust_ramp_per_s > .03 or self.detach_max_tracking_error_deg > 11.
+        if (self.flip_thrust_ramp_per_s > .06 or self.detach_max_tracking_error_deg > 11.
                 or self.detach_max_rate_deg_s > 30. or self.detach_recovered_tilt_deg > 7.):
             return 'incline motion limits exceed initial envelope'
         if self.flip_duration_timeout_s <= self.flip_max_tilt_deg / self.flip_pitch_rate_deg_s:
@@ -574,7 +577,10 @@ class InclineAttachment:
                 followed = follow_rotation_about_body_z(self.contact_q, f.q)
                 self.q = followed if followed is not None else self.contact_q
                 if detach:
-                    self._return(f)
+                    if self.s.detach_auto_land:
+                        self._land(f, '斜墙脱离请求，直接自动降落')
+                    else:
+                        self._return(f)
         elif self.phase == 'RETURN':
             if f.now-self.return_started >= self.s.detach_duration_timeout_s:
                 self._land(f, '斜墙回平超时')
