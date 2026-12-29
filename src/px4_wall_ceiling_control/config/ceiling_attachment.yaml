@@ -62,7 +62,7 @@ ceiling_attachment_decision_node:
   # 故障处理。保留 EKF 姿态、加速度和遥测检查；磁创新比异常在当前配置下只告警。
   abort_land_on_fault: true
   # 吸顶收到脱离请求后是否直接请求 PX4 AUTO.LAND 自动降落（跳过 DETACH/RECOVERY_HOVER）
-  detach_auto_land: false
+  detach_auto_land: true
   ekf_abort_guard_enabled: true
   ekf_mag_ratio_abort_enabled: false
   motion_control_enabled: true
